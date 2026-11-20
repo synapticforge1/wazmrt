@@ -7,7 +7,7 @@
 
 ## The release process against the workspace's uniform shape (U1–U12)
 
-The workspace's `../../cmem/release-process.md` § 5 gives every project twelve slots, in the owner's
+The workspace's `../../workspace/cmem/release-process.md` § 5 gives every project twelve slots, in the owner's
 order (D1, 2026-11-10): *"the CI to check first, then push the tag, and then create the release
 page from the tag, then publish the package to the registry"*. wazmrt's card is § 7 there.
 Built 2026-11-12, after the Zig 0.17.1 migration (owner: "Migrate, build CI, then release"):

@@ -16,7 +16,7 @@ but new references use the organization path. The local `origin` was repointed t
 `https://github.com/synapticforge1/wazmrt.git` and verified with `git ls-remote` (2026-10-21). The loaders, `wasmrt`, `binaryang` and `rsxtk` moved
 with it, and `wasmtk` followed to `synapticforge1/wasmtk` on 2026-10-23 (workspace letter H17). Only
 the frozen `wabt-ts` / `binaryen-ts` stay under `jrmarcum`; registry names did not move (JSR scope
-`@jrmarcum`). Canonical table: `../../cmem/projects.md` § "Where each project lives".
+`@jrmarcum`). Canonical table: `../../workspace/cmem/projects.md` § "Where each project lives".
 
 **History rewritten 2026-10-23** (workspace letter H19; owner-approved purge of personal
 information). Every commit id changed. The old → new map, one row per commit, is

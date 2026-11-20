@@ -1,5 +1,5 @@
 //! surface.zig — wazmrt's PUBLIC SURFACE, generated from the sources, snapshotted, and diffed into
-//! the minimum version bump it demands (workspace letter H6; `../../cmem/layout-and-packaging.md`
+//! the minimum version bump it demands (workspace letter H6; `../../workspace/cmem/layout-and-packaging.md`
 //! § "The compatibility gate", 🔒 owner 2026-09-20: *"backward compatible" is a gate result, never a
 //! judgment made at bump time*).
 //!

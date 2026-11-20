@@ -5,3 +5,5 @@ zig-out/
 # tool settings that record absolute paths, and private memory.
 .claude/settings.local.json
 cmem/local/
+# The root CLAUDE.md is untracked: it only points at cmem/STATE.md and cmem/INDEX.md (letter H38).
+/CLAUDE.md

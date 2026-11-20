@@ -1,5 +1,5 @@
 // gen-definitions.ts — write `src/definitions.zig`, wazmrt's GENERATED copy of binaryang's shared
-// definitions (workspace letter H10; `../../cmem/divergences.md` § "The shared definitions").
+// definitions (workspace letter H10; `../../workspace/cmem/shared-definitions.md`).
 //
 // 🔒 The owner, 2026-09-20: the DEFINITION is shared, binaryang is its source, and every other repo
 // GENERATES its copy, commits it (so a clone builds without binaryang present), and has its gate

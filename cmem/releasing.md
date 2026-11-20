@@ -46,7 +46,7 @@ Bake Off is a compare task that can never be "done". Neither is a gap in wazmrt;
 
 ## 📐 THE NUMBER — Semantic Versioning 2.0.0, and the GATE sets the floor (owner, 2026-09-20; adopted 2026-10-23, letter H6)
 
-🔒 **Plain SemVer 2.0.0: no digit cap, no carry** (`../../cmem/layout-and-packaging.md` § "Versioning",
+🔒 **Plain SemVer 2.0.0: no digit cap, no carry** (`../../workspace/cmem/layout-and-packaging.md` § "Versioning",
 binding on every repo). The owner's reason: it pulls the repos together, and it is what every registry
 requires.
 

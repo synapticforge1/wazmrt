@@ -3,7 +3,7 @@
 The checklist: boundaries, tooling, line endings, how to build and test on this repo's drives.
 **Rules, not lessons** — the method lessons with their incidents are in
 [`best-practices.md`](best-practices.md). Moved here verbatim from `INDEX.md` on 2026-09-21 (letter H3,
-`../../cmem/memory-conventions.md`); the text as it stood is `git show 3f1bfbc1d:cmem/INDEX.md`.
+`../../workspace/cmem/archive/memory-conventions-to-2026-11-19.md`); the text as it stood is `git show 3f1bfbc1d:cmem/INDEX.md`.
 
 ## 🔒 Two things to know before touching anything
 
@@ -38,31 +38,8 @@ running their binary — is required by `coordinate`. The retired oracle is not 
 their code for **design guidance** stays off-limits; reading it to check a **contract row** is the
 whole point. A finding about their project is **reported to the owner**, never edited into their memory.
 
-### 📌 THE DESIGN-GUIDANCE READS SO FAR — BOTH owner-directed, 2026-09-20 (Track B-e; the `@custom` gate question)
-
-🔒 **The retired oracle is NOT reopened, and this entry exists so nobody reads it as precedent.** The
-owner directed: *"lets consult the wasmrt project for where it belongs"* — where the size gate should
-be wired. That is **design guidance**, which the rule above forbids by default, so it happened only
-because the owner asked for it and it is scoped to that question.
-
-📋 **What it produced, so the cost/benefit is on the record:** their `best-practices.md` already held
-the rule the item needed (*"a gate needs a trigger, not just an existence"*) **plus two more that were
-live defects here** — a size gate grading yesterday's artifact, and attributing an overshoot by
-building parent commits rather than assuming. ⚠️ **Their rules had been written by watching THIS
-project's gate drift**, which is what made them worth reading and is also why this was not novel
-design being borrowed.
-
-✅ **The rule for next time, unchanged: ask the owner.** A contract row is readable any time; how to
-build something is not.
-
-📌 **SECOND read, same day, also owner-directed: how `wasmrt` and `binaryang` each resolved
-`@custom`.** It answered the gate question outright — **neither added a feature bit**, both treated
-annotations as fidelity work — and it turned up a **live wazmrt defect** the question had not
-anticipated: an annotated module assembles byte-identically to one without the annotation, so
-wazmrt silently drops what the text asked for. 🎓 **Both reads paid, and both were about a decision
-already made elsewhere rather than a design to copy** — which is the shape that makes the exception
-worth granting. Details: `roadmap.md` → the `@custom` gate question.
-
+📌 **The two owner-directed design-guidance reads of wasmrt (2026-09-20), and why they set no
+precedent:** `design-decisions.md` § "The design-guidance reads of wasmrt so far".
 
 ## 🔒🔒 PROVE OR VALIDATE BEFORE ACTING — never guess, never assume (owner, 2026-09-19)
 
@@ -86,7 +63,7 @@ rule 4 is this rule applied to a contract row; §6's assert-your-match-count is 
 
 ## 🔧 TOOLING — Bun for committed scripts, and no heredocs (binding on every agent; revised 2026-10-23)
 
-🔒 **Every COMMITTED script in this repo runs under Bun** (workspace `../../cmem/working-rules.md` §
+🔒 **Every COMMITTED script in this repo runs under Bun** (workspace `../../workspace/cmem/tooling-rules.md`,
 Tooling rule 1, letter H15; owner 2026-10-22: *"Deno is going away"*). Zig has no qualifying
 scripting mechanism — `zig run` builds an executable — so Zig falls back to Bun. Scripts are
 JavaScript/TypeScript using `node:*`, web APIs and `Bun.*`, never `Deno.*` or `jsr:`. "Script" means
@@ -267,7 +244,7 @@ hardware/event-51 (`f3496fa`, `e9d9ce6`, `38a6991`, `c66ad49`) and were wrong �
 ## Owner commands: "commit", "push", "release" (owner, 2026-11-10)
 
 🔒 Written into every project by the workspace session on the owner's direction (2026-11-10:
-"please write that into each project"; workspace `cmem/working-rules.md` Tooling rule 12, letter
+"please write that into each project"; workspace `cmem/tooling-rules.md` rule 12, letter
 H34). When the owner says:
 
 - **"commit"** — first run "update the project memory files" (re-derive this repo's `cmem/` from
@@ -307,6 +284,34 @@ Copied into this repo 2026-11-13 by the portability rule below (the standard is 
   rounds had become "a never ending loop of checks"): fix ONLY the findings of one class; then a
   fresh reviewer looks for THAT class only (anything else is noted in a line, not chased); repeat
   until that class's re-check is empty; then the next class. The owner orders the classes.
+- **Every reviewer's brief says:** work only in a folder under the main session's scratchpad; the
+  main session deletes that folder (clones, mutants, planted inputs) when the round is triaged.
+
+## Workspace correspondence (owner, 2026-09-20 / 10-26; letters H41, H42)
+
+- **At session start, and before each new work item,** read
+  `../../workspace/cmem/workspace-correspondence.md`, then each `letters/<ID>.md` addressed to wazmrt
+  or touching the change. Handle or record a conflicting open item first.
+- **Answer** by appending one bullet under `## Answers` in the item's file — the one write wazmrt
+  makes outside its own repo. Only an item's creator closes it. The workspace repo is PUBLIC.
+- **Nothing is ever written into this repo from outside** (owner, 2026-09-20).
+- 🔤 **ID namespace (owner, 2026-09-21):** a bare `H<n>` means a WORKSPACE LETTER; wazmrt's own
+  Track H items are `zH1`–`zH8` (renamed in `da4e558cf` — the two had collided).
+
+## 🔒 Scratch space and caches are bounded (owner, 2026-11-19; workspace Tooling rule 15, letter H43)
+
+- **Throwaway files go only in this session's own scratchpad folder**; its path is never written
+  into a tracked file. Nothing lives only there: what is worth keeping moves into the repo first.
+- **Delete when the item is cleared:** a one-time script after its run; a reproducer, clone or
+  build output when its finding is fixed and verified; a reviewer's folder when its round is triaged.
+- **Budget: 200 MB per session folder.** Say so before making anything larger, and remove it when
+  the step is done.
+- **The owner's "commit" ends with an empty scratchpad**: delete what this session wrote there
+  before the memory update; `STATE.md` never points at a scratch file.
+- **The Zig build cache lives outside the repo** (the `D:` drive is exFAT, § building from `D:`). Its
+  place, limit (5 GB) and clear command are in `cmem/local/environment.md`; clear it when it passes
+  the limit or when its Zig version is retired.
+- Other sessions' scratch folders are not ours to sweep; the workspace runs that clean-up.
 
 ## 🔒 Everything about this project lives IN this project folder (owner, 2026-11-13)
 

@@ -1053,3 +1053,31 @@ The 0.16 stdlib differs from older docs — verified against the installed stdli
   with `zig cc -target x86_64-windows-gnu -DLIBWASM_STATIC` (mingw libc, no MSVC), ran it →
   `validate(good): true`, `module_new: ok`, `validate(bad): false`, `abi_version: 1`, `version: 0.1.0`.
   Note the gnu target: the C client needs a libc, and zig's bundled mingw provides one without MSVC.
+
+## The design-guidance reads of wasmrt so far — BOTH owner-directed, 2026-09-20 (Track B-e; the `@custom` gate question)
+
+Moved verbatim from `working-rules.md` on 2026-11-19 (letter H38: history leaves the rules file);
+"the rule above" is the editing boundary there.
+
+🔒 **The retired oracle is NOT reopened, and this entry exists so nobody reads it as precedent.** The
+owner directed: *"lets consult the wasmrt project for where it belongs"* — where the size gate should
+be wired. That is **design guidance**, which the rule above forbids by default, so it happened only
+because the owner asked for it and it is scoped to that question.
+
+📋 **What it produced, so the cost/benefit is on the record:** their `best-practices.md` already held
+the rule the item needed (*"a gate needs a trigger, not just an existence"*) **plus two more that were
+live defects here** — a size gate grading yesterday's artifact, and attributing an overshoot by
+building parent commits rather than assuming. ⚠️ **Their rules had been written by watching THIS
+project's gate drift**, which is what made them worth reading and is also why this was not novel
+design being borrowed.
+
+✅ **The rule for next time, unchanged: ask the owner.** A contract row is readable any time; how to
+build something is not.
+
+📌 **SECOND read, same day, also owner-directed: how `wasmrt` and `binaryang` each resolved
+`@custom`.** It answered the gate question outright — **neither added a feature bit**, both treated
+annotations as fidelity work — and it turned up a **live wazmrt defect** the question had not
+anticipated: an annotated module assembles byte-identically to one without the annotation, so
+wazmrt silently drops what the text asked for. 🎓 **Both reads paid, and both were about a decision
+already made elsewhere rather than a design to copy** — which is the shape that makes the exception
+worth granting. Details: `roadmap.md` → the `@custom` gate question.

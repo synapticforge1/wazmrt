@@ -1,8 +1,8 @@
 # open-work.md — what is outstanding in wazmrt
 
-**The ONE list of open work, and the only status line** (`../../cmem/memory-conventions.md`: "the
-status narrative exists once"). Only open items; each points at its record. Done work leaves this file
-and is summarized in [`roadmap.md`](roadmap.md) with its commits.
+**The ONE list of open work.** Where the project stands now is [`STATE.md`](STATE.md) (letter H38);
+the dated status below is history, to move to `archive/` in H38 step 4. Only open items; each points
+at its record. Done work leaves this file and is summarized in [`roadmap.md`](roadmap.md) with its commits.
 
 ## 🏁 Status — 2026-11-13
 
@@ -73,7 +73,7 @@ is in [`roadmap.md`](roadmap.md)'s milestone table.
 
     **H6's rule 3 is MET** by these three, in the owner's order.
   - 📬 Owner-directed: written up as workspace letter **H23** to wasmrt ("lets also make this a
-    letter for wasmrt team on testing", 2026-10-23), `../../cmem/handoffs.md`, with the check
+    letter for wasmrt team on testing", 2026-10-23), `../../workspace/cmem/archive/handoffs-to-2026-11-19.md`, with the check
     (`probes/carry-forward.ts`), not the conclusion.
 - **GitHub Support request** to purge the cached pre-rewrite commits (letter H19; only the owner can
   file it).
@@ -124,7 +124,8 @@ is in [`roadmap.md`](roadmap.md)'s milestone table.
   summary check works under pwsh 7; ⏳ the next push proves round 9's streamed step. on round 5's fixes; the review stops at the
   first round that finds nothing. A2 (the `.lib`
   size follows the cache path) was found and left out of scope.
-- 🔜 **Letter H35 — the review process (owner, 2026-11-12), NOT started.** (1) Add "review",
+- 🔜 **Letter H35 — the review process (owner, 2026-11-12), NOT started; SUPERSEDED by H37
+  (2026-11-17), which replaces it — do H37 instead (§ Workspace letters).** (1) Add "review",
   "security review", "hardening review" to `working-rules.md` § Owner commands, pointing at the
   workspace `review-process.md`; (2) fill wazmrt's slots (§ 7 there): private-data paths, the
   worst silent case, the reference results, the CI matrix, the seven security surfaces, the
@@ -342,11 +343,26 @@ record. ✅ **H32 and H33 done 2026-11-12**: the release tooling and CI built, r
 measured by release `5.0.1` (`release.md`). **Open on wazmrt's side: H35** (the review process; §
 Waiting).
 
+**2026-11-19 (owner: "review the workspace changes and scope items to change"):** the letters of
+2026-11-17 / 11-19 are taken up; each is answered in `../../workspace/cmem/letters/<ID>.md`.
+
+- **H41, H42 — done:** the workspace pointers name `../../workspace/cmem/` (`interop.md` and the ★
+  stamp left as they are); the session-start rule is in `working-rules.md` § Workspace correspondence.
+- **H43 — done:** rule 15 in `working-rules.md`; the Zig cache (17.4 GB) cleared and bounded in
+  `cmem/local/`. Left: the empty index file in the assistant's memory folder (deleting it was refused).
+- **H38 — steps 1–3 done** (`STATE.md`, the router `INDEX.md`, the untracked root `CLAUDE.md`).
+  Open: steps 4–7 (archive closed items, split the 11 files over 25 KB, wrap 358 long lines,
+  `scripts/check-cmem.ts`); `cmem/probes/` and `cmem/review-mutants/` leave `cmem/` with step 4;
+  the ★ block to `best-practices-shared.md`; `interop.md`'s owner is the owner's call.
+- **H37 — NOT started; it REPLACES H35.** Items (a)–(f) (`STATE.md` § Next). 🗓️ Owner: finish
+  round 12 first, or carry its open issues into H37's review; and the test steps leaving CI (e).
+- **H10 — no wazmrt answer in its letter yet**, though wazmrt's side is done (below): answer it.
+
 **Every OTHER letter addressed to wazmrt is done on wazmrt's side** (2026-10-24, H24 included: the ★
 block re-copied, `462e0e8`; 2026-10-27, H27 + C8: ★ block re-stamped with the canonical
 `synapticforge1` wording and 6.1 re-copied, text check 28 = 28 / 0 differences, and `testing.md`'s
 old-folder path made sibling-relative; H28 recorded in `working-rules.md` § Records; the pointer
-now reads `../../cmem/workspace-correspondence.md` first). The summaries, with their commits, are
+now reads `../../workspace/cmem/workspace-correspondence.md` first). The summaries, with their commits, are
 in [`roadmap.md`](roadmap.md)'s milestone table. Before each new work item, read the ledger's rows
 for wazmrt (INDEX). Remnants:
 
