@@ -1870,6 +1870,16 @@ compatibility gate covers each way a consumer depends on you: names, modules acc
 command lines that run.** The `run` lines (`tests/cli/cases.txt` against the built exe) close it.
 Replaying `v2.0.0` through them shows exactly the five removals. — 2026-10-24, `releasing.md`
 
+### 🎓 "No copy remains" covers only the places that were searched
+
+After the 2026-10-23 history purge, the record said "No local copy of the old history remains".
+That held for the Windows side only. A WSL clone made on 2026-09-21 still held the pre-purge history
+(the old remote, old ids, 36 stashes) until 2026-11-27. 🔒 **Write an absence claim with its search
+list: every OS, home folder, clone and cache that was checked. A place not on the list is
+unchecked, not empty.** And before a stale clone is deleted, look up each of its changed files and
+stash versions in the main history by blob hash. Here 18 stash versions existed nowhere else. —
+2026-11-27, `cmem/local/environment.md` (machine facts)
+
 ---
 
 ## 7. ★ The workspace's convergent rules — ADOPTED 2026-10-23 (letter H6)

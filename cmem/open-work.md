@@ -349,7 +349,11 @@ Waiting).
 - **H41, H42 — done:** the workspace pointers name `../../workspace/cmem/` (`interop.md` and the ★
   stamp left as they are); the session-start rule is in `working-rules.md` § Workspace correspondence.
 - **H43 — done:** rule 15 in `working-rules.md`; the Zig cache (17.4 GB) cleared and bounded in
-  `cmem/local/`. Left: the empty index file in the assistant's memory folder (deleting it was refused).
+  `cmem/local/`. The empty index file in the assistant's memory folder: removed 2026-11-27.
+- **Before the drive left this machine (2026-11-27, owner):** everything machine-only checked and pulled
+  in; the inventory, what was deleted or left and how to rebuild it are in `cmem/local/environment.md`.
+  The stale pre-purge WSL clone was deleted (owner: "yes"); its 18 unique stash versions are kept as
+  diffs in `cmem/local/`. Nothing of wazmrt's is left only on the machine.
 - **H38 — steps 1–3 done** (`STATE.md`, the router `INDEX.md`, the untracked root `CLAUDE.md`).
   Open: steps 4–7 (archive closed items, split the 11 files over 25 KB, wrap 358 long lines,
   `scripts/check-cmem.ts`); `cmem/probes/` and `cmem/review-mutants/` leave `cmem/` with step 4;

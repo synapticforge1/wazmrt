@@ -10,7 +10,8 @@ Updated: 2026-11-27, at the end of the session
 ## Now
 - Taking up the workspace standards of 2026-11-17 / 11-19: letters H37, H38, H41, H42, H43.
 - H38 migration: steps 1–3 done (this file, the router `INDEX.md`, root `CLAUDE.md`); 4–7 open.
-- H43: rule 15 recorded in `working-rules.md`; the Zig cache (17.4 GB) cleared.
+- The project drive moves to the test machines for the platform checks (`../workspace/cmem/machine-setup.md`).
+- H43: done; before the drive moved (2026-11-27) everything machine-only was pulled into the project.
 - wasmrt 3.0.0 is released (2026-11-25): letters C50 and C51 to wazmrt are open; C50 item 1 diverges (3 of 3).
 
 ## Review
