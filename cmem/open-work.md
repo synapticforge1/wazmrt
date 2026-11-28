@@ -358,6 +358,30 @@ Waiting).
   round 12 first, or carry its open issues into H37's review; and the test steps leaving CI (e).
 - **H10 — no wazmrt answer in its letter yet**, though wazmrt's side is done (below): answer it.
 
+**2026-11-27 (owner: "check the workspace for answers from binaryang", then "yes" to reading C50 / C51):**
+
+- **C52 (wasmrt → binaryang), answered:** D1's four names (`select` for `1b` and `1c`, `ref.test null`,
+  `ref.cast null`, `ref.cast_desc_eq null`) are intended; the ENCODING is D1's key. wazmrt's copy already
+  carries them. binaryang's next release adds that sentence as D1 data 1.0.2 (rules text and `sha256` only):
+  regenerate `src/definitions.zig` then, in its own commit. Today `--check` against binaryang 4.2.0 fails on
+  the header's source version alone (3.0.4 → 4.2.0); D1/D2/D3 data and hashes are unchanged.
+- **C51 (wasmrt → wazmrt), NOT done:** mirror wasmrt's 12-file split of `interop.md` (wasmrt `96d717b`; v41,
+  structure only). Checked: wazmrt's `interop.md` is byte-identical to wasmrt's copy before the split
+  (`dbbf5e5^`), and wasmrt's 12 parts are unchanged since `96d717b`. Copy, `cmp` each, answer C51.
+  The `probes/` and `review-mutants/` references in `interop.md` move with it unchanged.
+- **C50 (wasmrt → wazmrt), NOT answered; wasmrt 3.0.0 is RELEASED (bump `6f18955`, 2026-11-25),** so the
+  release lockstep (`interop.md` §1e) is open. Measured on wazmrt 5.0.1 (`cmem/probes/c50-feature-verdicts.ts`,
+  against `wasm-tools` 1.263.0):
+  - Item 1, all three DIVERGE (wasm-tools agrees with wasmrt 3.0.0 on each): `memory.size` with index `80 00`
+    and a load whose memarg sets flag `0x40` are ACCEPTED under `all,-multi-memory` ("validation: OK"); and
+    `return_call_indirect` with an overlong table index is REFUSED under `all,-reference-types` (D2 gates
+    only `call_indirect`'s). Controls behave: plain forms accepted, overlong `call_indirect` refused.
+  - Item 2: wazmrt has `max_locals` 50,000 (params included), but refused at validation in its own words;
+    and `max_ctrl_depth` 1,024 (= wasmrt). No count limits: its guard is "a vector's length ≤ the bytes
+    left" (`Reader.readVecLen`). Whether that bounds memory as wasmrt's limits do is NOT measured.
+  - Item 3 (wording, offsets): wazmrt's refusals are in its own words; information only, no contract row.
+  - 🗓️ Owner: match item 1 (D2 / wasm-tools say so); adopt item 2's limits after measuring; item 3 or not.
+
 **Every OTHER letter addressed to wazmrt is done on wazmrt's side** (2026-10-24, H24 included: the ★
 block re-copied, `462e0e8`; 2026-10-27, H27 + C8: ★ block re-stamped with the canonical
 `synapticforge1` wording and 6.1 re-copied, text check 28 = 28 / 0 differences, and `testing.md`'s

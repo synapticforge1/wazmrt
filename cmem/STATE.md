@@ -1,6 +1,6 @@
 # STATE: wazmrt
 
-Updated: 2026-11-19, at the end of the session
+Updated: 2026-11-27, at the end of the session
 
 ## Version
 - Released: 5.0.1 on 2026-11-12 (the first release made by CI); nothing unreleased on `main` but memory
@@ -11,6 +11,7 @@ Updated: 2026-11-19, at the end of the session
 - Taking up the workspace standards of 2026-11-17 / 11-19: letters H37, H38, H41, H42, H43.
 - H38 migration: steps 1–3 done (this file, the router `INDEX.md`, root `CLAUDE.md`); 4–7 open.
 - H43: rule 15 recorded in `working-rules.md`; the Zig cache (17.4 GB) cleared.
+- wasmrt 3.0.0 is released (2026-11-25): letters C50 and C51 to wazmrt are open; C50 item 1 diverges (3 of 3).
 
 ## Review
 - Run for: the release tooling, v5.0.0..v5.0.1 (round 12, class by class, the 2026-11-13 method)
@@ -23,11 +24,11 @@ Updated: 2026-11-19, at the end of the session
 2. H37 (a)–(c), (f): `review-process.md` slots, `platforms.md`, gitignored `review-issues.md`, Owner commands.
 3. H37 (d), (e): the release script runs the review set; the test steps leave CI (rehearsed first).
 4. H38 steps 4–7: archive closed items, split files over 25 KB, wrap long lines, `scripts/check-cmem.ts`.
-5. Answer letters H37, H38, H41, H42, H43 and H10 in `../workspace/cmem/letters/`.
+5. C51: mirror wasmrt's 12-file `interop.md` split (`96d717b`); C50: the owner's direction, then answer.
 
 ## Waiting on owner
 - Round 12 vs H37's review (above); dropping CI's test steps (H37 e).
-- The `interop.md` owner (H38): it must stay byte-identical with wasmrt's copy, so it is not split yet.
+- C50: whether wazmrt matches wasmrt 3.0.0's three `--features` verdicts and its decode limits.
 - `ZIG_LOCAL_CACHE_DIR` is user-wide, so every Zig build on the machine shares wazmrt's cache.
 
 ## Read next
