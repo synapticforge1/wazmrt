@@ -16,20 +16,20 @@ Updated: 2026-12-01, at the end of the session
 - CI passed on `bf0b28e`, `c7fdd2e` and `43bf1db` (GitHub check-runs, read 2026-12-01).
 
 ## Review
-- Run for: the release tooling, v5.0.0..v5.0.1 (round 12, class by class, the 2026-11-13 method)
-- Position: class C, re-check 3 next; then class B, then class A
-- Open issues: C 0 (re-check pending), B 8, A 1
+- Run for: everything since 5.0.1, `v5.0.1..a0dec9b` — H37's standard (owner, 2026-12-01: "review")
+- Position: first review, BASIC running; then hardening, licensing, security, privacy (branch `review-2026-12-01`)
+- Open issues (`review-issues.md`, gitignored): carried from round 12 — basic 3, hardening 6; first review pending
 - Platforms passed: none recorded under H37 yet
 
 ## Next
-1. C50 item 3, stages A–C (`open-work.md` § C50): offsets, wasmtime's words (wasm-tools the oracle), ordering.
-2. Decide with the owner: finish round 12, or carry its open issues into H37's review.
-3. H37 (a)–(c), (f): `review-process.md` slots, `platforms.md`, gitignored `review-issues.md`.
+1. The H37 review: the first review class by class, triage, fixes, re-reviews, then the suite on every platform.
+2. H37 (a), (f): `review-process.md` slots and `platforms.md`; Owner commands with the seven review words.
+3. Merge `review-2026-12-01` to `main` when the review completes ("merge to main").
 4. H37 (d), (e) — the release script runs the review set; the test steps leave CI — then the release.
 5. H38 steps 4–7 (before contract v46: move old change-log entries down; wasmrt mirrors it).
 
 ## Waiting on owner
-- Round 12 vs H37's review; dropping CI's test steps (H37 e); the next release's level and word.
+- Dropping CI's test steps (H37 e); the next release's level and word.
 - C55's gap: no gate runs C against the shipped `wazmrt.lib` / DLL (whether to add one).
 - H47 step 3 (a GC collector) to schedule. `ZIG_LOCAL_CACHE_DIR` is user-wide (shared by every Zig build).
 
