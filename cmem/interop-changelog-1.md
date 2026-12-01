@@ -4,6 +4,11 @@
 
 ## 6. Change log
 
+- **45** ⏳
+  - date: 2026-12-01
+  - change: 🔒 **§2.2 `--features`: `atomic.fence` with a NONZERO reserved byte is refused on both** (owner: "yes wazmrt
+    should refuse it also"). v44 found wazmrt reading the byte and ignoring it; it now refuses at decode
+    (`MalformedFlag`), as wasmrt has since 3.0.0. Test in `src/opcode.zig`, held by a mutant. Written by wazmrt.
 - **44** ⏳
   - date: 2026-12-01
   - change: 🔒 **Letter C50 items 1–2 (wasmrt 3.0.0's changes; owner 2026-12-01: "C50: yes", "proceed with C50

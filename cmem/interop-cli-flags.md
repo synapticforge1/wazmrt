@@ -141,9 +141,10 @@
     memarg flags carry `0x40` are REFUSED (multi-memory's encodings; they were accepted); under `all,-reference-types`,
     `return_call_indirect` with an overlong table index is ACCEPTED (D2 gates only `call_indirect`'s; it was refused).
     Measured on wazmrt with `cmem/probes/c50-feature-verdicts.ts`: all six cases (three, and their controls) agree with
-    wasm-tools; each module stays valid under `all`. Unchanged: `wasm3` excludes threads, on both (D2). ⚠️ **DIVERGENT:**
-    `atomic.fence` with a NONZERO reserved byte — wasmrt refuses it (owner, 2026-11-24); wazmrt ACCEPTS it (read
-    2026-12-01: `opcode.zig` reads the byte and ignores it). The owner decides; until then this row is open. wazmrt's
+    wasm-tools; each module stays valid under `all`. Unchanged: `wasm3` excludes threads, on both (D2). ✅ **AGREED in v45:**
+    `atomic.fence` with a NONZERO reserved byte is refused on both — wasmrt since 3.0.0 (owner, 2026-11-24); wazmrt
+    accepted it until v45 (it read the byte and ignored it; owner, 2026-12-01: "yes wazmrt should refuse it also"):
+    `0xFE 0x03 0x01` is `MalformedFlag`, exit 1, at decode; `0x00` decodes. wazmrt's
     three verdicts: on `main`, unreleased.
 - `--max-iterations <count>`
   - wazmrt: ✅ (2026-08-19)

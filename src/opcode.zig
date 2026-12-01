@@ -1074,7 +1074,10 @@ pub fn atomicNaturalAlignLog2(sub: u32) u32 {
 fn decodeAtomic(r: *Reader, sub: u32) DecodeError!Instr {
     var at: Atomic = .{ .sub = sub };
     switch (sub) {
-        0x03 => _ = try r.readByte(), // atomic.fence: a reserved 0x00
+        // atomic.fence: a reserved 0x00. 🔒 A NONZERO byte is refused (owner, 2026-12-01: "yes wazmrt
+        // should refuse it also"; contract v45): wasmrt refuses it until shared-everything-threads, which
+        // gives the byte a meaning, is in scope (owner, 2026-11-24). wazmrt read the byte and ignored it.
+        0x03 => if (try r.readByte() != 0x00) return error.MalformedFlag,
         0x00, 0x01, 0x02, // notify / wait32 / wait64
         0x10...max_atomic_sub, // loads / stores / rmw / cmpxchg
         => at.mem = try readMemArg(r),
@@ -1830,5 +1833,15 @@ test "C50: try_table catch clauses are limited to 10,000" {
     const at = try body(a, max_try_table_catches);
     defer a.free(at);
     const ir = try decodeBody(a, at);
+    freeBody(a, ir);
+}
+
+// 🔒 Owner, 2026-12-01 (contract v45): `atomic.fence`'s reserved byte must be 0x00, as on wasmrt.
+// wazmrt read the byte and ignored it, so `0xFE 0x03 0x01` decoded as a fence.
+test "atomic.fence with a nonzero reserved byte is refused; 0x00 decodes" {
+    const a = std.testing.allocator;
+    try std.testing.expectError(error.MalformedFlag, decodeBody(a, &.{ 0xfe, 0x03, 0x01, 0x0b }));
+    try std.testing.expectError(error.MalformedFlag, decodeBody(a, &.{ 0xfe, 0x03, 0xff, 0x0b }));
+    const ir = try decodeBody(a, &.{ 0xfe, 0x03, 0x00, 0x0b });
     freeBody(a, ir);
 }

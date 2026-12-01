@@ -400,9 +400,21 @@ Waiting).
     - Gates: `test` 864/864, `test-safe` / `test-shipped` 862/862, `test-security` 3/3, `capi-smoke
       features`, conformance 288 files / 0 regressed; surface unchanged (+2 −0, MINOR); size raised
       (exe +3,072, lib +3,226, dll +3,072; the two items measured together).
-    - ⚠️ **DIVERGENT, for the owner:** wazmrt ACCEPTS `atomic.fence` with a nonzero reserved byte
-      (`opcode.zig` reads and ignores it); wasmrt refuses it (owner, 2026-11-24). Not changed.
-    - Item 3 (wasmtime's refusal words and byte offsets): NOT done — information only in C50, not a row.
+    - ✅ **`atomic.fence` with a nonzero reserved byte: REFUSED since v45** (owner, 2026-12-01: "yes wazmrt should
+      refuse it also"): `MalformedFlag` at decode, as wasmrt; test + mutant; CLI exit 1. Not yet committed.
+    - ⚠️ `interop-changelog-1.md` is 25,576 bytes (limit 25,600): the NEXT entry needs a part restructured,
+      which wasmrt mirrors — move the oldest entries down, as v43 did.
+    - 🔜 **Item 3 — ADOPTED (owner, 2026-12-01: "Adopt item 3"): every DECODE refusal in wasmtime's words, at
+      wasmtime's byte offset** (`decode failed at offset N: <words>`, CLI and C ABI), as wasmrt 3.0.0. Scoped:
+      - A. Offsets: section readers start at 0 today (only the code section knows its base); give the decoder an
+        absolute base and a diagnostic (offset, detail) beside the error, which stays a Zig error name.
+      - B. Words: map each of ~50 `DecodeError`s, with the byte they name (`invalid leading byte (0x99) for type`,
+        `illegal opcode: 0x27`, …). The ORACLE is `wasm-tools validate` on the same bytes — a differential corpus of
+        one-byte corruptions, as wasmrt measured — NOT wasmrt's source (§1a: reading it for design needs the owner).
+      - C. wasmrt's three ordering points: a body's error after the structure; `else` / `catch` / `delegate`
+        outside their block at decode (was validation: the `.wast` malformed / invalid split, conformance risk);
+        a constant expression ends at its first `end`.
+      - Not a contract row (C50); a CLI and C ABI wording change → a Breaking Changes row (strings change).
     - Also mended: §3.7's table, which v42's paragraph had split (pushed in `addfd2f`).
 
 **2026-12-01 (owner: "review the workspace changes and scope items", then the decisions below):**
