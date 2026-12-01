@@ -241,30 +241,47 @@ one ever comes back, check where `%TEMP%` points before reading anything else in
 hardware/event-51 (`f3496fa`, `e9d9ce6`, `38a6991`, `c66ad49`) and were wrong — is summarized in
 `best-practices.md`; the full account is `git show 3f1bfbc1d:cmem/INDEX.md`, lines 475–510.)*
 
-## Owner commands: "commit", "push", "release" (owner, 2026-11-10)
+## Owner commands: "commit", "push", "merge to main", "release" (owner, 2026-11-10 / 11-27)
 
-🔒 Written into every project by the workspace session on the owner's direction (2026-11-10:
-"please write that into each project"; workspace `cmem/tooling-rules.md` rule 12, letter
-H34). When the owner says:
+🔒 The owner's four words, every project (workspace `cmem/tooling-rules.md` rule 12; letters H34,
+H44). Each includes the one before it; none goes further than its own word. When the owner says:
 
 - **"commit"** — first run "update the project memory files" (re-derive this repo's `cmem/` from
-  its current state), then commit to the branch being worked on. Nothing is pushed.
-- **"push"** — perform "commit", then merge the branch into `main`, then push `main` (and the
-  working branch) to GitHub (`origin`) and read it back with `git ls-remote`.
-- **"release"** — perform "push", then the release process: the workspace's
-  `cmem/release-process.md` §§ 5–8 — CI checks first, then CI pushes the tag, then the GitHub
-  Release page from the tag, then the publish to the registry — recorded in `cmem/release.md`
-  § "Release History" (newest first, a summary of what changed). The level (patch / minor /
-  major) is the owner's: ask if it was not given.
+  its current state), then commit to the branch being worked on. Nothing reaches GitHub.
+- **"push"** — perform "commit", then push the working branch to ITS OWN branch on GitHub
+  (`origin`) and read it back with `git ls-remote`. Nothing is merged; `main` does not change.
+- **"merge to main"** — perform "push", then, in this order (owner: "the wip branch is merged to
+  main, then main is pushed to github, then the branch is deleted in that order"): merge the work
+  branch into `main`; push `main` and read it back; delete the work branch on GitHub, then locally
+  with `git branch -d` (it refuses an unmerged branch). Never `-D`.
+- **"release"** — "merge to main" when the work is on a work branch, then the release process,
+  run from `main`: the workspace's `cmem/release-process.md` §§ 5–8 — CI checks first, then CI
+  pushes the tag, then the GitHub Release page from the tag, then the publish to the registry —
+  recorded in `cmem/release.md` § "Release History" (newest first, a summary of what changed).
+  The level (patch / minor / major) is the owner's: ask if it was not given.
 
-Each command includes the one before it, and none goes further than its own word (a "commit"
-never pushes, a "push" never releases). This repo's own gate and merge rules apply at each step.
+- **Only the work branch just merged is deleted.** Release and review branches kept on GitHub as a
+  record stay (owner, 2026-11-27: "no. just the unmerged wip branches"). Clearing older branches
+  takes the owner's word in this session.
+- **wazmrt works on `main`:** there "push" pushes `main`, and "merge to main" has nothing to merge
+  or delete. `tools/release/push.ts` pushes `main` itself, inside "release", from `main`.
+
+This repo's own gate and merge rules apply at each step.
 
 ## 🔒 Reviews: the owner's words, and the method (owner, 2026-11-12 / 11-13)
 
 Copied into this repo 2026-11-13 by the portability rule below (the standard is the workspace's
 `cmem/review-process.md`, letter H35; this is what binds here, so a clone has it):
 
+- 🔒 **The FIRST check of every review (owner, 2026-11-30, letter C55): the C ABI is rebuilt from
+  the commit under review and its gate run** — every class, first review and every re-review; the
+  main agent puts it in each reviewer's brief ahead of the item list. Commands, from the repo root:
+  `zig build --summary all` (the CLI and the static `wazmrt.lib`), `zig build dll --summary all`
+  (the DLL), then `zig build capi-smoke features --summary all` (the C smoke test with the
+  link-time symbol gate, and the four `-Dwat`/`-Dwasi` builds). Report each `compile lib wazmrt`
+  line: `cached` = it was current; a time = it had to rebuild, so it was stale before the check.
+  A library that does not build from HEAD, or a failing gate, is a finding. (Moves into
+  `review-process.md` when letter H37 writes it.)
 - **"review"** — a targeted code review by agents, in rounds; **"security review"** — the security
   surfaces AND the review; **"hardening review"** — the hardening axes AND the security review AND
   the review (the tiers nest, owner 2026-11-13). **"efficiency review"** is OPTIONAL, measured

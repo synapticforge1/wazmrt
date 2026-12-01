@@ -9,7 +9,7 @@ Read STATE.md first. Open another file only when the task matches its line.
 - [design-decisions.md](design-decisions.md): when a change touches an invariant or a recorded decision
 - [architecture.md](architecture.md): when working in an unfamiliar part of the code
 - [security-model.md](security-model.md): when touching the sandbox, pins, rights or resource ceilings
-- [interop.md](interop.md): the contract with wasmrt; before changing a CLI option or security check
+- [interop.md](interop.md): the wasmrt contract (entry point; lists its 11 parts); before a CLI or security change
 - [text-toolchain.md](text-toolchain.md): when touching the `.wat` / `.wast` assembler or script runner
 - [testing.md](testing.md): before running or adding tests; holds the dated counts
 - [releasing.md](releasing.md): when a change may be breaking; SemVer and the compatibility gate

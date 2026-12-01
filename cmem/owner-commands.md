@@ -3,7 +3,7 @@
 Last verified: 2026-11-19. The triggers "update the project memory", "evaluate a reference project",
 `coordinate` and "look for code issues", and the memory policy they rest on. Moved verbatim from
 `INDEX.md` on 2026-11-19 (letter H38, step 2: the index became a router); the index as it stood is
-`git show 7db635e:cmem/INDEX.md`. "commit", "push", "release" and the review words are in
+`git show 7db635e:cmem/INDEX.md`. "commit", "push", "merge to main", "release" and the review words are in
 [`working-rules.md`](working-rules.md) § Owner commands.
 
 ## Policy (durable — set by the project owner 2026-07-02)

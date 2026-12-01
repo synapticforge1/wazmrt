@@ -6,6 +6,18 @@
 opcode). The C ABI is verified separately from C via `tests/c_smoke.c` compiled with `zig cc` (see
 `design-decisions.md` → "Verified working"). Hand-built byte fixtures live inline in the tests.
 
+## On another platform: a test clone (letter H46, 2026-12-01)
+
+- A platform check builds and tests in a **test clone** on the test machine's own disk, never on the
+  exFAT drive: `bun ../workspace/tools/test-clone.ts <machine> prepare`, then the gates in the clone
+  (`zig build test`, `test-safe`, `test-shipped`, `test-security`, `capi-smoke`, `conformance
+  -Dtestsuite=../wasmtk/tests/module/wasm_wast/testsuite-main`), then the result line in
+  `cmem/release.md` on the drive. `collect`, `status` and `remove` as the workspace's `machine-setup.md` says.
+- No `cmem/local/test-inputs.txt`: no wazmrt check reads a file git ignores. The spec corpus and the
+  Bake Off corpus are files TRACKED in the sibling `wasmtk` checkout, which each clone root holds.
+- The Zig cache a clone's build makes is bounded per Tooling rule 15 (`cmem/local/environment.md`).
+- The native Linux runs of 2026-09-21 (WSL; releases `1.0.2` and `1.0.3`) stay as the record (`release.md`).
+
 ## The release tooling's tests, and how they are proven (2026-11-13)
 
 `bun test tools/release` (Bun 1.4.4): the release scripts end to end in throwaway git repos with

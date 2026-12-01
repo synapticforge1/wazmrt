@@ -369,10 +369,11 @@ Waiting).
   carries them. binaryang's next release adds that sentence as D1 data 1.0.2 (rules text and `sha256` only):
   regenerate `src/definitions.zig` then, in its own commit. Today `--check` against binaryang 4.2.0 fails on
   the header's source version alone (3.0.4 → 4.2.0); D1/D2/D3 data and hashes are unchanged.
-- **C51 (wasmrt → wazmrt), NOT done:** mirror wasmrt's 12-file split of `interop.md` (wasmrt `96d717b`; v41,
-  structure only). Checked: wazmrt's `interop.md` is byte-identical to wasmrt's copy before the split
-  (`dbbf5e5^`), and wasmrt's 12 parts are unchanged since `96d717b`. Copy, `cmp` each, answer C51.
-  The `probes/` and `review-mutants/` references in `interop.md` move with it unchanged.
+- **C51 (wasmrt → wazmrt), MIRRORED 2026-12-01, not yet committed or answered:** wasmrt's 12 files at
+  `96d717b` copied with `git show` (contract v41, structure only); `cmp` against wasmrt's files: 12 of 12
+  equal; wasmrt `origin/main` has not changed them since. Before the split the two `interop.md` were
+  byte-identical (`dbbf5e5^`). Answer C51 with the commit. The ⏳ PENDING MIRROR note is cleared by the
+  side the owner directs.
 - **C50 (wasmrt → wazmrt), NOT answered; wasmrt 3.0.0 is RELEASED (bump `6f18955`, 2026-11-25),** so the
   release lockstep (`interop.md` §1e) is open. Measured on wazmrt 5.0.1 (`cmem/probes/c50-feature-verdicts.ts`,
   against `wasm-tools` 1.263.0):
@@ -385,6 +386,29 @@ Waiting).
     left" (`Reader.readVecLen`). Whether that bounds memory as wasmrt's limits do is NOT measured.
   - Item 3 (wording, offsets): wazmrt's refusals are in its own words; information only, no contract row.
   - 🗓️ Owner: match item 1 (D2 / wasm-tools say so); adopt item 2's limits after measuring; item 3 or not.
+  - ✅ **Owner, 2026-12-01: item 1 — "C50: yes"**: wazmrt matches the three verdicts. Items 2 and 3 open.
+
+**2026-12-01 (owner: "review the workspace changes and scope items", then the decisions below):**
+
+- **Owner's decisions:** C58 "yes" (sum at growth); H47 "accept if there is not a better more
+  efficient option"; C50 "yes" (item 1); C58's release "wait on H47" (the ceilings change once).
+- **H44 — done, not committed:** `working-rules.md` § Owner commands holds the four words ("push"
+  no longer merges; "merge to main" is its own word). wazmrt works on `main`. No script says "push" merges.
+- **H46 — done, not committed:** `testing.md` § "On another platform" points at
+  `../workspace/tools/test-clone.ts`. No `cmem/local/test-inputs.txt`: no check reads a file git
+  ignores (the corpora are tracked in `wasmtk`).
+- **C55 — done, not committed:** the first check of every review is in `working-rules.md` § Reviews.
+  The three commands were run 2026-12-01 and pass; `--summary all` shows `cached` or a rebuild time.
+  ⚠️ A gap found: `zig build capi-smoke` links its OWN `x86_64-windows-gnu` static build of
+  `src/capi.zig`, not the installed `wazmrt.lib` or the DLL. So no gate runs C code against the
+  shipped libraries. Owner's call whether to add one (C55 asks for the smoke "against them").
+- **C58 — next, after C51:** `memory.grow` (`src/interp.zig:3955`) and `table.grow` (`:3372`) check
+  one object against the instance budget; instantiation sums. Fix: sum per defining instance, as
+  wasmrt 4.1.0; a test from C58's two-memory, two-table module; rewrite the two contract rows
+  (wazmrt holds the pen); not released until H47 step 1 lands.
+- **H47 — next, with C58:** wasmrt's proposals (8 bytes per table entry; `--max-memory` the one
+  budget; `--max-table-elems` kept; `--max-gc-bytes`; 8-byte header plus declared widths). wazmrt
+  read: no collector; the GC heap is per INSTANCE (wasmrt: per store); `max_gc_objects` 2^24; no flag.
 
 **Every OTHER letter addressed to wazmrt is done on wazmrt's side** (2026-10-24, H24 included: the ★
 block re-copied, `462e0e8`; 2026-10-27, H27 + C8: ★ block re-stamped with the canonical
