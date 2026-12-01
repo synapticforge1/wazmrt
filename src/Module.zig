@@ -318,6 +318,39 @@ func_names: ?[]const u8 = null,
 
 pub const Error = types.DecodeError || std.mem.Allocator.Error;
 
+/// 🔒 **Implementation limits, checked at DECODE before the storage they bound is allocated**
+/// (letter C50 item 2; contract v44). wasmrt 3.0.0's numbers, which are wasmtime's; a count EQUAL
+/// to its limit is accepted. Each was measured in wazmrt first (`cmem/probes/c50-limits.ts`):
+/// without them, memory grew 5–83 times the module's size. Functions, tables, globals and tags
+/// count their WHOLE index space, imports included. Not enforced, as on wasmrt: names, memory
+/// count, subtype depth, supertype count, typed-select and `br_table` counts.
+/// One import's or export's share of the effective type size (`decode_limits.effective_type_size`).
+fn externTypeSize(t: Extern) usize {
+    return switch (t) {
+        .func, .tag => |ft| 2 + ft.params.len + ft.results.len,
+        else => 1,
+    };
+}
+
+pub const decode_limits = struct {
+    pub const types: usize = 1_000_000;
+    pub const functions: usize = 1_000_000;
+    pub const imports: usize = 1_000_000;
+    pub const exports: usize = 1_000_000;
+    pub const globals: usize = 1_000_000;
+    pub const tags: usize = 1_000_000;
+    pub const tables: usize = 100_000;
+    pub const element_segments: usize = 100_000;
+    pub const data_segments: usize = 100_000;
+    pub const params: usize = 1_000;
+    pub const results: usize = 1_000;
+    pub const struct_fields: usize = 10_000;
+    pub const catches: usize = opcode.max_try_table_catches;
+    pub const function_body_bytes: usize = 7_654_321;
+    pub const element_items: usize = 10_000_000;
+    pub const effective_type_size: usize = 1_000_000;
+};
+
 /// Working state threaded through the section decoders, accumulating the
 /// per-kind index spaces (imported entries first, then defined) needed to
 /// resolve export indices.
@@ -428,7 +461,11 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Module {
             .element => elements = try decodeElementSection(&d, &sub),
             .code => code = try decodeCodeSection(&d, &sub, offset),
             .data => data = try decodeDataSection(&d, &sub),
-            .data_count => data_count = try sub.readVarU32(),
+            .data_count => {
+                data_count = try sub.readVarU32();
+                // C50 item 2: the data count section declares the segments; refused at the same limit.
+                if (data_count.? > decode_limits.data_segments) return error.TooManyDataSegments;
+            },
             .start => start = try sub.readVarU32(),
             else => {},
         }
@@ -441,6 +478,16 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Module {
         // segment declaring 5 bytes followed by 6). A custom section is exempt:
         // everything after its name is opaque by definition.
         if (id != .custom and !sub.atEnd()) return error.SectionSizeMismatch;
+    }
+
+    // 🔒 C50 item 2 (contract v44): the EFFECTIVE TYPE SIZE of the imports and exports — a function
+    // or tag counts 2 + params + results, anything else 1, the module itself 1 — is refused at
+    // `decode_limits.effective_type_size` or more (wasmtime's rule, as wasmrt 3.0.0 applies it).
+    {
+        var size: usize = 1;
+        for (imports) |imp| size += externTypeSize(imp.type);
+        for (exports) |e| size += externTypeSize(e.type);
+        if (size >= decode_limits.effective_type_size) return error.EffectiveTypeSizeTooLarge;
     }
 
     // If present, the data-count section must equal the data-segment count (§5.5.16).
@@ -1403,6 +1450,8 @@ fn prescanTypeKinds(a: std.mem.Allocator, r: *Reader) Error![]const CompKind {
 }
 
 fn scanSubType(a: std.mem.Allocator, r: *Reader, kinds: *std.ArrayList(CompKind)) Error!void {
+    // 🔒 C50 item 2: the type count, before anything per type is stored (this pass runs first).
+    if (kinds.items.len >= decode_limits.types) return error.TooManyTypes;
     const tag = try r.peekByte();
     if (tag == 0x50 or tag == 0x4f) {
         _ = try r.readByte();
@@ -1422,12 +1471,13 @@ fn scanSubType(a: std.mem.Allocator, r: *Reader, kinds: *std.ArrayList(CompKind)
     }
     switch (try r.readByte()) {
         0x60 => {
-            try skipValTypeVec(r);
-            try skipValTypeVec(r);
+            try skipValTypeVec(r, decode_limits.params, error.TooManyParams);
+            try skipValTypeVec(r, decode_limits.results, error.TooManyResults);
             try kinds.append(a, .func);
         },
         0x5f => {
             var n = try r.readVarU32();
+            if (n > decode_limits.struct_fields) return error.TooManyStructFields; // C50 item 2
             while (n > 0) : (n -= 1) try skipFieldType(r);
             try kinds.append(a, .@"struct");
         },
@@ -1439,8 +1489,9 @@ fn scanSubType(a: std.mem.Allocator, r: *Reader, kinds: *std.ArrayList(CompKind)
     }
 }
 
-fn skipValTypeVec(r: *Reader) Error!void {
+fn skipValTypeVec(r: *Reader, max: usize, too_many: Error) Error!void {
     var n = try r.readVarU32();
+    if (n > max) return too_many; // C50 item 2: params / results per type
     while (n > 0) : (n -= 1) try skipValType(r);
 }
 
@@ -1482,6 +1533,8 @@ fn funcTypeAt(d: *Decoder, type_index: u32) Error!FuncType {
 
 fn decodeImportSection(d: *Decoder, r: *Reader) Error![]const Import {
     const count = try r.readVecLen();
+    // C50 item 2 (contract v44): refused before the list is allocated.
+    if (count > decode_limits.imports) return error.TooManyImports;
     const list = try d.a.alloc(Import, count);
     for (list) |*imp| {
         imp.module = try readName(d.a, r);
@@ -1535,6 +1588,8 @@ fn decodeImportSection(d: *Decoder, r: *Reader) Error![]const Import {
 
 fn decodeFunctionSection(d: *Decoder, r: *Reader) Error![]const u32 {
     const count = try r.readVecLen();
+    // C50 item 2 (contract v44): refused before the list is allocated. (Imported functions count too.)
+    if (d.func_space.items.len + count > decode_limits.functions) return error.TooManyFunctions;
     const list = try d.a.alloc(u32, count);
     for (list) |*i| {
         i.* = try r.readVarU32();
@@ -1548,6 +1603,8 @@ fn decodeFunctionSection(d: *Decoder, r: *Reader) Error![]const u32 {
 /// (0x00 = exception) followed by a type index. Returns the type indices.
 fn decodeTagSection(d: *Decoder, r: *Reader) Error![]const u32 {
     const count = try r.readVecLen();
+    // C50 item 2 (contract v44): refused before the list is allocated. (Imported tags count too.)
+    if (d.tag_space.items.len + count > decode_limits.tags) return error.TooManyTags;
     const list = try d.a.alloc(u32, count);
     for (list) |*i| {
         const attr = try r.readByte();
@@ -1561,6 +1618,8 @@ fn decodeTagSection(d: *Decoder, r: *Reader) Error![]const u32 {
 
 fn decodeTableSection(d: *Decoder, r: *Reader) Error!void {
     var count = try r.readVarU32();
+    // C50 item 2 (contract v44): refused before the list is allocated. (Imported tables count too.)
+    if (d.table_space.items.len + count > decode_limits.tables) return error.TooManyTables;
     while (count > 0) : (count -= 1) {
         // §5.5.6: `table ::= tt:tabletype | 0x40 0x00 tt:tabletype e:expr`. The
         // second form (function-references) carries an explicit initializer.
@@ -1587,6 +1646,8 @@ fn decodeMemorySection(d: *Decoder, r: *Reader) Error!void {
 
 fn decodeGlobalSection(d: *Decoder, r: *Reader) Error!void {
     var count = try r.readVarU32();
+    // C50 item 2 (contract v44): refused before the list is allocated. (Imported globals count too.)
+    if (d.global_space.items.len + count > decode_limits.globals) return error.TooManyGlobals;
     while (count > 0) : (count -= 1) {
         try d.global_space.append(d.a, try readGlobalType(r, d.type_kinds));
         try d.global_init_space.append(d.a, try readConstExprBytes(d.a, r)); // init expression
@@ -1595,6 +1656,8 @@ fn decodeGlobalSection(d: *Decoder, r: *Reader) Error!void {
 
 fn decodeExportSection(d: *Decoder, r: *Reader) Error![]const Export {
     const count = try r.readVecLen();
+    // C50 item 2 (contract v44): refused before the list is allocated.
+    if (count > decode_limits.exports) return error.TooManyExports;
     const list = try d.a.alloc(Export, count);
     for (list) |*e| {
         e.name = try readName(d.a, r);
@@ -1649,6 +1712,7 @@ fn readConstExprBytes(a: std.mem.Allocator, r: *Reader) Error![]const u8 {
 
 fn readFuncVec(a: std.mem.Allocator, r: *Reader) Error![]const u32 {
     const n = try r.readVecLen();
+    if (n > decode_limits.element_items) return error.TooManyElementItems; // C50 item 2, before the alloc
     const funcs = try a.alloc(u32, n);
     for (funcs) |*f| f.* = try r.readVarU32();
     return funcs;
@@ -1657,6 +1721,7 @@ fn readFuncVec(a: std.mem.Allocator, r: *Reader) Error![]const u32 {
 /// Read a vector of element const-expressions (each terminated by `end`).
 fn readExprVec(a: std.mem.Allocator, r: *Reader) Error![]const []const u8 {
     const n = try r.readVecLen();
+    if (n > decode_limits.element_items) return error.TooManyElementItems; // C50 item 2, before the alloc
     const exprs = try a.alloc([]const u8, n);
     for (exprs) |*e| e.* = try readConstExprBytes(a, r);
     return exprs;
@@ -1669,6 +1734,8 @@ const no_exprs: []const []const u8 = &.{};
 /// passive / declarative, in either the func-index or const-expr form.
 fn decodeElementSection(d: *Decoder, r: *Reader) Error![]const Element {
     const count = try r.readVecLen();
+    // C50 item 2 (contract v44): refused before the list is allocated.
+    if (count > decode_limits.element_segments) return error.TooManyElementSegments;
     const list = try d.a.alloc(Element, count);
     for (list) |*e| {
         const flags = try r.readVarU32();
@@ -1710,6 +1777,8 @@ fn decodeElementSection(d: *Decoder, r: *Reader) Error![]const Element {
 
 fn decodeDataSection(d: *Decoder, r: *Reader) Error![]const DataSegment {
     const count = try r.readVecLen();
+    // C50 item 2 (contract v44): refused before the list is allocated.
+    if (count > decode_limits.data_segments) return error.TooManyDataSegments;
     const list = try d.a.alloc(DataSegment, count);
     for (list) |*seg| {
         switch (try r.readVarU32()) { // segment flags (§5.5.14)
@@ -1730,7 +1799,10 @@ fn decodeCodeSection(d: *Decoder, r: *Reader, payload_base: usize) Error![]const
     for (list) |*c| {
         // Each entry is a byte-counted (locals ++ body) blob; decode within it
         // so a malformed local vector can't run past the entry.
-        const entry = try r.readBytes(try r.readVarU32());
+        const entry_size = try r.readVarU32();
+        // C50 item 2 (contract v44): a function body's size, before its bytes are read.
+        if (entry_size > decode_limits.function_body_bytes) return error.FunctionBodyTooLarge;
+        const entry = try r.readBytes(entry_size);
         var er = Reader.init(entry);
         c.locals = try decodeLocals(d.a, &er, d.type_kinds);
         const rest = entry[er.pos..]; // instruction bytes, incl. terminating end
@@ -2110,4 +2182,157 @@ test "a module without a name section has no names, and a malformed one is not a
     var m2 = try Module.decode(std.testing.allocator, &truncated);
     defer m2.deinit();
     try std.testing.expectEqual(@as(?[]const u8, null), m2.funcName(0)); // degrades to "no name"
+}
+
+// 🔒 Letter C50 item 2 (contract v44): the implementation limits. Each "one past" module is refused at
+// decode, and where it is cheap to build, the module AT the limit decodes.
+const limit_test = struct {
+    fn leb(list: *std.ArrayList(u8), a: std.mem.Allocator, v: usize) !void {
+        var n = v;
+        while (true) {
+            var b: u8 = @intCast(n & 0x7f);
+            n >>= 7;
+            if (n != 0) b |= 0x80;
+            try list.append(a, b);
+            if (n == 0) break;
+        }
+    }
+    /// A module of `(id, payload)` sections, after the header.
+    fn module(a: std.mem.Allocator, sections: []const struct { u8, []const u8 }) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, &.{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 });
+        for (sections) |s| {
+            try out.append(a, s[0]);
+            try leb(&out, a, s[1].len);
+            try out.appendSlice(a, s[1]);
+        }
+        return out.toOwnedSlice(a);
+    }
+    /// A vector of `n` copies of `item`, with its count.
+    fn vec(a: std.mem.Allocator, n: usize, item: []const u8) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        try leb(&out, a, n);
+        for (0..n) |_| try out.appendSlice(a, item);
+        return out.toOwnedSlice(a);
+    }
+    /// A count alone: the limits read from `readVarU32` refuse before any entry is read.
+    fn count(a: std.mem.Allocator, n: usize) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        try leb(&out, a, n);
+        return out.toOwnedSlice(a);
+    }
+    fn refused(expected: Error, bytes: []const u8) !void {
+        try std.testing.expectError(expected, Module.decode(std.testing.allocator, bytes));
+    }
+    fn accepted(bytes: []const u8) !void {
+        var m = try Module.decode(std.testing.allocator, bytes);
+        m.deinit();
+    }
+};
+
+test "C50: the index-space counts are refused one past their limit" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const T = limit_test;
+    const L = decode_limits;
+    // Types: 1,000,001 `() -> ()` (the pre-scan refuses before anything per type is kept).
+    try T.refused(error.TooManyTypes, try T.module(a, &.{.{ 1, try T.vec(a, L.types + 1, &.{ 0x60, 0x00, 0x00 }) }}));
+    // Functions: one type, 1,000,001 functions declared (refused before the list is allocated).
+    try T.refused(error.TooManyFunctions, try T.module(a, &.{
+        .{ 1, &.{ 0x01, 0x60, 0x00, 0x00 } },
+        .{ 3, try T.vec(a, L.functions + 1, &.{0x00}) },
+    }));
+    // Imports, exports, tags: vectors whose count needs at least as many bytes behind it.
+    try T.refused(error.TooManyImports, try T.module(a, &.{.{ 2, try T.vec(a, L.imports + 1, &.{0x00}) }}));
+    try T.refused(error.TooManyExports, try T.module(a, &.{.{ 7, try T.vec(a, L.exports + 1, &.{0x00}) }}));
+    try T.refused(error.TooManyTags, try T.module(a, &.{
+        .{ 1, &.{ 0x01, 0x60, 0x00, 0x00 } },
+        .{ 13, try T.vec(a, L.tags + 1, &.{0x00}) },
+    }));
+    // Tables and globals read their count directly: the count alone is refused.
+    try T.refused(error.TooManyTables, try T.module(a, &.{.{ 4, try T.count(a, L.tables + 1) }}));
+    try T.refused(error.TooManyGlobals, try T.module(a, &.{.{ 6, try T.count(a, L.globals + 1) }}));
+    // Element and data segments, and the data count section.
+    try T.refused(error.TooManyElementSegments, try T.module(a, &.{.{ 9, try T.vec(a, L.element_segments + 1, &.{0x00}) }}));
+    try T.refused(error.TooManyDataSegments, try T.module(a, &.{.{ 11, try T.vec(a, L.data_segments + 1, &.{0x00}) }}));
+    try T.refused(error.TooManyDataSegments, try T.module(a, &.{.{ 12, try T.count(a, L.data_segments + 1) }}));
+}
+
+test "C50: the per-item limits are refused one past, and accepted at, their limit" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const T = limit_test;
+    const L = decode_limits;
+    // Params / results per function type: 1,001 refused, 1,000 accepted.
+    const fty = struct {
+        fn f(al: std.mem.Allocator, params: usize, results: usize) ![]u8 {
+            var t: std.ArrayList(u8) = .empty;
+            try t.appendSlice(al, &.{ 0x01, 0x60 });
+            try T.leb(&t, al, params);
+            for (0..params) |_| try t.append(al, 0x7f);
+            try T.leb(&t, al, results);
+            for (0..results) |_| try t.append(al, 0x7f);
+            return T.module(al, &.{.{ 1, t.items }});
+        }
+    }.f;
+    try T.refused(error.TooManyParams, try fty(a, L.params + 1, 0));
+    try T.accepted(try fty(a, L.params, 0));
+    try T.refused(error.TooManyResults, try fty(a, 0, L.results + 1));
+    try T.accepted(try fty(a, 0, L.results));
+    // Struct fields: 10,001 refused, 10,000 accepted (immutable i32 fields).
+    const sty = struct {
+        fn f(al: std.mem.Allocator, n: usize) ![]u8 {
+            var t: std.ArrayList(u8) = .empty;
+            try t.appendSlice(al, &.{ 0x01, 0x5f });
+            try T.leb(&t, al, n);
+            for (0..n) |_| try t.appendSlice(al, &.{ 0x7f, 0x00 });
+            return T.module(al, &.{.{ 1, t.items }});
+        }
+    }.f;
+    try T.refused(error.TooManyStructFields, try sty(a, L.struct_fields + 1));
+    try T.accepted(try sty(a, L.struct_fields));
+    // Tables at the limit: 100,000 `funcref 0` tables decode.
+    try T.accepted(try T.module(a, &.{.{ 4, try T.vec(a, L.tables, &.{ 0x70, 0x00, 0x00 }) }}));
+    // Data segments at the limit, with the data count: 100,000 empty passive segments decode.
+    try T.accepted(try T.module(a, &.{
+        .{ 12, try T.count(a, L.data_segments) },
+        .{ 11, try T.vec(a, L.data_segments, &.{ 0x01, 0x00 }) },
+    }));
+    // A function body past 7,654,321 bytes: refused from its declared size, before it is read.
+    var code: std.ArrayList(u8) = .empty;
+    try code.append(a, 0x01);
+    try T.leb(&code, a, L.function_body_bytes + 1);
+    try T.refused(error.FunctionBodyTooLarge, try T.module(a, &.{
+        .{ 1, &.{ 0x01, 0x60, 0x00, 0x00 } },
+        .{ 3, &.{ 0x01, 0x00 } },
+        .{ 10, code.items },
+    }));
+    // One element segment of 10,000,001 function indices (passive, `elemkind 0x00`).
+    var elem: std.ArrayList(u8) = .empty;
+    try elem.appendSlice(a, &.{ 0x01, 0x01, 0x00 });
+    try elem.appendSlice(a, try T.vec(a, L.element_items + 1, &.{0x00}));
+    try T.refused(error.TooManyElementItems, try T.module(a, &.{
+        .{ 1, &.{ 0x01, 0x60, 0x00, 0x00 } },
+        .{ 3, &.{ 0x01, 0x00 } },
+        .{ 9, elem.items },
+    }));
+}
+
+test "C50: the effective type size of imports and exports" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const T = limit_test;
+    // One type of 999 i32 params: each function import counts 2 + 999 = 1,001. With the module's 1,
+    // 999 imports make 1,000,000 (refused: the limit is "1,000,000 or more"); 998 make 998,999.
+    var ty: std.ArrayList(u8) = .empty;
+    try ty.appendSlice(a, &.{ 0x01, 0x60 });
+    try T.leb(&ty, a, 999);
+    for (0..999) |_| try ty.append(a, 0x7f);
+    try ty.append(a, 0x00);
+    const imp = [_]u8{ 0x01, 'm', 0x01, 'f', 0x00, 0x00 };
+    try T.refused(error.EffectiveTypeSizeTooLarge, try T.module(a, &.{ .{ 1, ty.items }, .{ 2, try T.vec(a, 999, &imp) } }));
+    try T.accepted(try T.module(a, &.{ .{ 1, ty.items }, .{ 2, try T.vec(a, 998, &imp) } }));
 }

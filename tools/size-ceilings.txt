@@ -1262,6 +1262,14 @@
 #     `wazmrt_config_set_max_gc_bytes`): exe +3,584, lib +4,558, dll +3,072.
 # The lib's 22-byte local gap (above) predates both; each ceiling is raised by the measured delta.
 
-wazmrt.exe  1048064
-wazmrt.lib  1085996
-wazmrt.dll  937984
+# 2026-12-01 — **letter C50 items 1 and 2** (owner: "proceed with C50 items"). **exe +3,072, lib
+# +3,226, dll +3,072**, measured in this directory with `zig build size -Doptimize=small`, the two
+# items TOGETHER (both edit `opcode.zig`; not split by a build of each). What bought the bytes:
+# (1) the decoder records multi-memory's two encodings (`MemArg.explicit`, `MemSized`) and
+# `features.instrNeeds` gates them, `return_call_indirect` no longer gated; (2) the decode-time
+# implementation limits (`Module.decode_limits`): sixteen count checks, the effective-type-size sum
+# and the try_table catch count, each with its own error name.
+
+wazmrt.exe  1051136
+wazmrt.lib  1089222
+wazmrt.dll  941056

@@ -387,6 +387,23 @@ Waiting).
   - Item 3 (wording, offsets): wazmrt's refusals are in its own words; information only, no contract row.
   - 🗓️ Owner: match item 1 (D2 / wasm-tools say so); adopt item 2's limits after measuring; item 3 or not.
   - ✅ **Owner, 2026-12-01: item 1 — "C50: yes"**: wazmrt matches the three verdicts. Items 2 and 3 open.
+  - ✅ **2026-12-01 (owner: "proceed with C50 items"), BUILT, not committed — contract v44:**
+    - Item 1: the decoder records `MemArg.explicit` and `MemSized.overlong`; `features.instrNeeds` gates
+      both on multi-memory and no longer gates `return_call_indirect`. Probe: 6 of 6 agree with
+      wasm-tools 1.263. Tests in `src/features.zig`; three mutants caught.
+    - Item 2, MEASURED first (`cmem/probes/c50-limits.ts`; peak memory, 6 MB baseline): types 15 MB →
+      1,251 MB; functions 20 MB → 1,311 MB; globals 25 MB → 445 MB; imports 0.6 MB → 30 MB; data and
+      element segments, params, struct fields 2–3 MB → 23–69 MB; element items 10 MB → 53 MB; locals
+      already capped (6 MB). Every count inflates 5–83×, so wasmrt's whole set is adopted
+      (`Module.decode_limits`, checked before each allocation); after: every probe module refused at
+      4–30 MB. Tests "C50: …" in `src/Module.zig` and `src/opcode.zig`; seven sampled mutants caught.
+    - Gates: `test` 864/864, `test-safe` / `test-shipped` 862/862, `test-security` 3/3, `capi-smoke
+      features`, conformance 288 files / 0 regressed; surface unchanged (+2 −0, MINOR); size raised
+      (exe +3,072, lib +3,226, dll +3,072; the two items measured together).
+    - ⚠️ **DIVERGENT, for the owner:** wazmrt ACCEPTS `atomic.fence` with a nonzero reserved byte
+      (`opcode.zig` reads and ignores it); wasmrt refuses it (owner, 2026-11-24). Not changed.
+    - Item 3 (wasmtime's refusal words and byte offsets): NOT done — information only in C50, not a row.
+    - Also mended: §3.7's table, which v42's paragraph had split (pushed in `addfd2f`).
 
 **2026-12-01 (owner: "review the workspace changes and scope items", then the decisions below):**
 

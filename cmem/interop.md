@@ -1,6 +1,8 @@
 # interop.md — the **wasmrt ⇄ wazmrt swappability contract**
 
-**CONTRACT VERSION: 43 — wazmrt LEADS (owner, 2026-08-19).** 🔒 **v43 (2026-12-01): letter H47 steps 1–2 — `--max-memory` is ONE
+**CONTRACT VERSION: 44 — wazmrt LEADS (owner, 2026-08-19).** 🔒 **v44 (2026-12-01): letter C50 items 1–2 — three `--features`
+verdicts follow wasmrt 3.0.0 (multi-memory's two encodings; `return_call_indirect`'s overlong index), and §3.7b, the
+implementation limits refused at decode, on both** ⏳ PENDING MIRROR. 🔒 **v43 (2026-12-01): letter H47 steps 1–2 — `--max-memory` is ONE
 byte budget for memories AND tables (8 bytes per entry); `--max-gc-bytes` bounds GC objects by notional bytes, default
 256 MiB; §2.4a gains a twelfth name (letters H47, C61; wasmrt built, wazmrt not yet; both unreleased)** ⏳ PENDING
 MIRROR. 🔒 **v42 (2026-12-01): §2.2 `--max-memory` / `--max-table-elems`

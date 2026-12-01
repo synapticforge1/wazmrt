@@ -4138,14 +4138,14 @@ const Frame = struct {
         // memory.size / memory.grow carry a memory index, not a memarg.
         switch (instr.op) {
             .memory_size => {
-                if (instr.imm.mem_index >= self.inst.memories.len) return error.NoMemory;
-                const m = self.inst.memories[instr.imm.mem_index];
+                if (instr.imm.mem_sized.index >= self.inst.memories.len) return error.NoMemory;
+                const m = self.inst.memories[instr.imm.mem_sized.index];
                 // In the memory's OWN page size: a 1-byte-page memory reports its byte count.
                 const pages = m.bytes.len / m.page_size;
                 // memory64: the page count is i64, not i32.
                 return if (m.is64) self.pushI64(@intCast(pages)) else self.pushI32(@intCast(pages));
             },
-            .memory_grow => return self.memoryGrow(instr.imm.mem_index),
+            .memory_grow => return self.memoryGrow(instr.imm.mem_sized.index),
             else => {},
         }
         const ma = instr.imm.mem;

@@ -2012,8 +2012,8 @@ const FuncValidator = struct {
                 // `memory.size`/`memory.grow` reached `simpleSig` with no memory
                 // check at all. For a memory64 memory the operand/result is i64.
                 .mem_index => {
-                    try self.requireMemory(instr.imm.mem_index);
-                    const at = self.memAddrTy(instr.imm.mem_index);
+                    try self.requireMemory(instr.imm.mem_sized.index);
+                    const at = self.memAddrTy(instr.imm.mem_sized.index);
                     if (instr.op == .memory_grow) _ = try self.popExpect(at); // delta
                     try self.pushValT(at); // size / new-or-old page count
                 },

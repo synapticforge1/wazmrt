@@ -17,6 +17,7 @@ shell, never Git Bash**: MSYS rewrites `./data:/m` into `.\data;M:\` before the 
 | file | what it measures | how to run |
 | --- | --- | --- |
 | `c50-feature-verdicts.ts` | letter C50 item 1: the three `--features` verdicts wasmrt 3.0.0 changed, with controls | `bun c50-feature-verdicts.ts <out-dir>`, then each `.wasm` |
+| `c50-limits.ts` | letter C50 item 2: ten modules past wasmrt's decode limits, to measure each limit's memory cost | `bun c50-limits.ts <out-dir>`, then `wazmrt <module>` and its peak memory |
 | `argv-echo.ts` | prints its own argv as JSON, so you measure the SHELL, not wazmrt | `bun argv-echo.ts <args…>` from each shell |
 | `bash-argv.ts` | hands a typed line to a real `bash` and reports what arrived | `bun bash-argv.ts <abs path to argv-echo.ts>` |
 | `h1-measure.ts` | the workspace-letter-H1 CLI sweep: `--dir` forms, guest-position flags, unknown/abbreviated flags | `bun h1-measure.ts <wazmrt> <module.wat>` |

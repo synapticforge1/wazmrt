@@ -25,11 +25,11 @@ Updated: 2026-12-01, at the end of the session
 2. H37 (a)–(c), (f): `review-process.md` slots, `platforms.md`, gitignored `review-issues.md`, Owner commands.
 3. H37 (d), (e): the release script runs the review set; the test steps leave CI (rehearsed first).
 4. H38 steps 4–7: archive closed items, split files over 25 KB, wrap long lines, `scripts/check-cmem.ts`.
-5. Commit v43 (the surface re-baseline its own commit); C50 item 1 (owner: yes); then the release (H37's reviews).
+5. Commit C50 items 1–2 (contract v44); answer C50; then the release of C58 + v43 + v44 (H37's reviews first).
 
 ## Waiting on owner
 - Round 12 vs H37's review (above); dropping CI's test steps (H37 e).
-- C50 items 2 and 3 (decode limits; wasmtime's wording); whether a gate runs C against the shipped libraries (C55).
+- `atomic.fence` with a nonzero byte: wazmrt accepts, wasmrt refuses. C50 item 3 (wasmtime's wording). C55's C gate.
 - `ZIG_LOCAL_CACHE_DIR` is user-wide, so every Zig build on the machine shares wazmrt's cache.
 
 ## Read next

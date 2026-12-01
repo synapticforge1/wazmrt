@@ -468,4 +468,27 @@ pub const DecodeError = error{
     /// the claim is the whole point: split what the spec makes permanent, not what today's
     /// opcode table happens to leave empty.**
     IllegalOpcode,
+    /// 🔒 **Implementation limits, refused at DECODE** (letter C50 item 2; owner 2026-12-01). wasmrt
+    /// 3.0.0's numbers (wasmtime's), each measured in wazmrt before it was adopted: without them a
+    /// module claimed 5–83 times its own size in memory (5,000,000 types in 15 MB: 1,251 MB;
+    /// 5,000,000 functions in 20 MB: 1,311 MB). The numbers are `Module.decode_limits`. A count equal to
+    /// its limit is accepted.
+    TooManyTypes,
+    TooManyFunctions,
+    TooManyImports,
+    TooManyExports,
+    TooManyGlobals,
+    TooManyTags,
+    TooManyTables,
+    TooManyElementSegments,
+    TooManyDataSegments,
+    TooManyParams,
+    TooManyResults,
+    TooManyStructFields,
+    TooManyCatches,
+    FunctionBodyTooLarge,
+    TooManyElementItems,
+    /// Imports plus exports past `decode_limits.effective_type_size` (a function or tag counts 2 +
+    /// params + results, anything else 1, the module itself 1).
+    EffectiveTypeSizeTooLarge,
 };

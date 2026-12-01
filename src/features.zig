@@ -282,12 +282,36 @@ fn instrNeeds(instr: opcode.Instr) Needs {
     // An overlong `call_indirect` table index is an ENCODING, not an instruction: it arrived with
     // reference-types (the table index became a LEB), so it needs that proposal. The 1.0 encoding
     // is the single byte 0x00. (wasm-tools' `call-indirect-overlong` is a deprecated alias of it.)
+    //
+    // 🔒 **Only `call_indirect`'s** (letter C50 item 1; owner 2026-12-01: "yes"). D2's encoding rule
+    // names "a call_indirect table index in more than one byte"; `return_call_indirect` arrived with
+    // tail-call, after reference-types made the slot a LEB, so its overlong index needs nothing extra.
+    // wasm-tools 1.263 and wasmrt 3.0.0 accept it under `all,-reference-types`; wazmrt refused it.
     switch (instr.op) {
-        .call_indirect, .return_call_indirect => if (instr.imm == .call_indirect and instr.imm.call_indirect.table_overlong)
+        .call_indirect => if (instr.imm == .call_indirect and instr.imm.call_indirect.table_overlong)
             req.add(.reference_types),
         else => {},
     }
+    // 🔒 **multi-memory's two ENCODINGS** (letter C50 item 1): `memory.size` / `memory.grow` with a
+    // memory index in more than one byte, and a memarg whose flags carry `0x40` (an explicit memory
+    // index, even 0). Before multi-memory both slots were fixed (`0x00`; flags < `0x40`). wasm-tools
+    // 1.263 and wasmrt 3.0.0 refuse both under `all,-multi-memory`; wazmrt accepted them.
+    switch (instr.imm) {
+        .mem_sized => |ms| if (ms.overlong) req.add(.multi_memory),
+        else => if (memArgOf(instr.imm)) |ma| if (ma.explicit) req.add(.multi_memory),
+    }
     return req;
+}
+
+/// The memarg an instruction carries: a load / store, a SIMD load / store, or an atomic op.
+/// (The SIMD and atomic structs hold a default memarg when the op has none; its `explicit` is false.)
+fn memArgOf(imm: opcode.Imm) ?opcode.MemArg {
+    return switch (imm) {
+        .mem => |m| m,
+        .simd => |s| s.mem,
+        .atomic => |a| a.mem,
+        else => null,
+    };
 }
 
 /// One D2 type rule as wazmrt's bits: GROUPS, every one satisfied by ANY of its features.
@@ -1234,6 +1258,25 @@ test "gating: D2's meanings (2026-10-24) — the wasm-tools-only bits gate nothi
     try std.testing.expectEqual(@as(?Feature, null), try needsBin(&minimal, setWithout(&.{.reference_types})));
     try std.testing.expectEqual(@as(?Feature, null), try needsBin(&overlong, off));
     try std.testing.expectEqual(@as(?Feature, null), try needsBin(&overlong, all));
+
+    // 🔒 Letter C50 item 1 (owner 2026-12-01: "yes"; wasm-tools 1.263 and wasmrt 3.0.0 agree on each).
+    // (1) `return_call_indirect`'s overlong table index needs NOTHING: D2 gates only call_indirect's.
+    // Same module as `overlong` with opcode 0x13; wazmrt refused it under `all,-reference-types`.
+    var rci = overlong;
+    rci[31] = 0x13;
+    try std.testing.expectEqual(@as(?Feature, null), try needsBin(&rci, setWithout(&.{.reference_types})));
+    // (2) `memory.size` with its memory index as `80 00`: multi-memory's encoding (was accepted).
+    const msize_overlong = [_]u8{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0a, 0x07, 0x01, 0x05, 0x00, 0x3f, 0x80, 0x00, 0x0b };
+    const msize_minimal = [_]u8{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x3f, 0x00, 0x0b };
+    try std.testing.expectEqual(@as(?Feature, .multi_memory), try needsBin(&msize_overlong, setWithout(&.{.multi_memory})));
+    try std.testing.expectEqual(@as(?Feature, null), try needsBin(&msize_minimal, setWithout(&.{.multi_memory})));
+    try std.testing.expectEqual(@as(?Feature, null), try needsBin(&msize_overlong, all));
+    // (3) `i32.load` whose memarg flags carry 0x40 (an explicit memory index, 0): multi-memory's.
+    const load_explicit = [_]u8{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0a, 0x0b, 0x01, 0x09, 0x00, 0x41, 0x00, 0x28, 0x42, 0x00, 0x00, 0x1a, 0x0b };
+    const load_plain = [_]u8{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0a, 0x0a, 0x01, 0x08, 0x00, 0x41, 0x00, 0x28, 0x02, 0x00, 0x1a, 0x0b };
+    try std.testing.expectEqual(@as(?Feature, .multi_memory), try needsBin(&load_explicit, setWithout(&.{.multi_memory})));
+    try std.testing.expectEqual(@as(?Feature, null), try needsBin(&load_plain, setWithout(&.{.multi_memory})));
+    try std.testing.expectEqual(@as(?Feature, null), try needsBin(&load_explicit, all));
 
     // externref is reference-types (D2 `wasm2`); struct and array types are gc.
     try T.refused(.reference_types, "(module (func (param externref)))");

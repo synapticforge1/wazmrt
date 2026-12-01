@@ -4,6 +4,17 @@
 
 ## 6. Change log
 
+- **44** ⏳
+  - date: 2026-12-01
+  - change: 🔒 **Letter C50 items 1–2 (wasmrt 3.0.0's changes; owner 2026-12-01: "C50: yes", "proceed with C50
+    items").** (1) §2.2 `--features`: under `all,-multi-memory` an overlong `memory.size` / `memory.grow` index (`80 00`)
+    and a memarg with flag `0x40` are REFUSED; under `all,-reference-types` an overlong `return_call_indirect` table
+    index is ACCEPTED — as wasmrt 3.0.0 and wasm-tools 1.263, six cases measured. wazmrt's decoder now records both
+    encodings (`MemArg.explicit`, `MemSized.overlong`). (2) **§3.7b, new: the implementation limits**, refused at decode
+    on both, wazmrt adopting wasmrt's numbers after measuring each (5–83 times a module's size without them). Item 3
+    (wasmtime's refusal words and offsets) stays each runtime's own. ⚠️ Found while writing (1): wazmrt ACCEPTS an
+    `atomic.fence` with a nonzero reserved byte, which wasmrt refuses — recorded DIVERGENT in the row, for the owner.
+    And §3.7's table had been split by v42's paragraph; mended. Written by wazmrt (the pen); wasmrt's copy is at v41.
 - **43** ⏳
   - date: 2026-12-01
   - change: 🔒 **Letter H47 steps 1–2 (owner 2026-11-30; agreed by both runtimes 2026-12-01; the numbers from

@@ -580,7 +580,13 @@ pub const BlockType = union(enum) {
 /// `offset` is `u64`: the memory64 proposal widens the static offset to a full
 /// 64-bit value for a 64-bit memory (a 32-bit memory still requires it to fit in
 /// `u32`, enforced by the validator).
-pub const MemArg = struct { alignment: u32, offset: u64, memory: u32 = 0 };
+/// `explicit`: the memarg's flags had bit 6 (`0x40`) set, so a memory index followed — multi-memory's
+/// encoding, even when that index is 0. Only the encoding says it (letter C50 item 1).
+pub const MemArg = struct { alignment: u32, offset: u64, memory: u32 = 0, explicit: bool = false };
+/// `memory.size` / `memory.grow`'s memory index. `overlong`: encoded in more bytes than its value
+/// needs (`80 00` for 0). Before multi-memory that slot was a reserved single `0x00`, so the longer
+/// spelling is multi-memory's, as wasm-tools and wasmrt 3.0.0 gate it (letter C50 item 1).
+pub const MemSized = struct { index: u32, overlong: bool = false };
 pub const BrTable = struct { labels: []const u32, default: u32 };
 /// `table_overlong`: the table index was encoded in MORE bytes than its value needs (`80 00` for
 /// 0). Legal LEB, and it decodes to the same number — but before reference-types that slot was a
@@ -618,8 +624,10 @@ pub const Imm = union(enum) {
     mem: MemArg,
     /// Reserved byte of `memory.size` / `memory.grow` (the memory index, 0).
     mem_reserved: u8,
-    /// Memory index of `memory.size` / `memory.grow` / `memory.fill` (multi-memory).
+    /// Memory index of `memory.fill` (multi-memory).
     mem_index: u32,
+    /// Memory index of `memory.size` / `memory.grow`, with how it was encoded (`MemSized`).
+    mem_sized: MemSized,
     /// `memory.copy` — destination + source memory indices (multi-memory).
     mem_copy: struct { dst: u32, src: u32 },
     /// `memory.init` — a data-segment index + the target memory index.
@@ -931,7 +939,8 @@ fn readBrCast(r: *Reader) DecodeError!Imm {
 fn readMemArg(r: *Reader) DecodeError!MemArg {
     var al = try r.readVarU32();
     var mem_i: u32 = 0;
-    if (al & 0x40 != 0) {
+    const explicit = al & 0x40 != 0;
+    if (explicit) {
         al &= ~@as(u32, 0x40);
         mem_i = try r.readVarU32();
     }
@@ -939,7 +948,15 @@ fn readMemArg(r: *Reader) DecodeError!MemArg {
     // >=2^32 offset on a 64-bit memory). The 32-bit-memory ceiling is a
     // validation rule, not a decode one.
     const of = try r.readVarU64();
-    return .{ .alignment = al, .offset = of, .memory = mem_i };
+    return .{ .alignment = al, .offset = of, .memory = mem_i, .explicit = explicit };
+}
+
+/// The minimal LEB128 length of `v`: one byte per 7 bits, at least one.
+fn lebLenU32(v: u32) usize {
+    var n: usize = 1;
+    var rest = v >> 7;
+    while (rest != 0) : (rest >>= 7) n += 1;
+    return n;
 }
 
 /// Decode a `0xFD` SIMD op given its sub-opcode. Every op is `Op.simd`; the
@@ -1106,6 +1123,8 @@ fn decodeSimd(r: *Reader, sub: u32) DecodeError!Instr {
     }
     return .{ .op = .simd, .imm = .{ .simd = s } };
 }
+/// The most catch clauses one `try_table` may carry (C50 item 2; `Module.decode_limits.catches`).
+pub const max_try_table_catches: usize = 10_000;
 
 /// Read a `try_table` immediate: a block type followed by a vector of catch
 /// clauses. Each clause is a kind byte (0=catch, 1=catch_ref, 2=catch_all,
@@ -1113,6 +1132,7 @@ fn decodeSimd(r: *Reader, sub: u32) DecodeError!Instr {
 fn readTryTable(r: *Reader, a: std.mem.Allocator) (DecodeError || std.mem.Allocator.Error)!Imm {
     const bt = try readBlockType(r);
     const n = try r.readVecLen();
+    if (n > max_try_table_catches) return error.TooManyCatches; // C50 item 2, before the alloc
     const catches = try a.alloc(Catch, n);
     for (catches) |*c| {
         const kind: CatchKind = switch (try r.readByte()) {
@@ -1406,7 +1426,11 @@ pub fn decodeBodyTracked(
             // `.mem_reserved` (raw byte 0xDA) is rejected below: it is the internal
             // tag for `memory.fill`, which only decodes via `0xFC 0x0B` (→ `.mem_index`).
             // Accepting the raw byte here built the WRONG union variant.
-            .mem_index => .{ .mem_index = try r.readVarU32() }, // memory.size / memory.grow
+            .mem_index => blk: { // memory.size / memory.grow
+                const at = r.pos;
+                const mi = try r.readVarU32();
+                break :blk .{ .mem_sized = .{ .index = mi, .overlong = r.pos - at > lebLenU32(mi) } };
+            },
             .i32c => .{ .i32 = try r.readVarI32() },
             .i64c => .{ .i64 = try r.readVarI64() },
             .f32c => .{ .f32 = try r.readF32Bits() },
@@ -1777,4 +1801,34 @@ test "H10: the decoder knows EXACTLY binaryang's D1 opcodes, both directions" {
     };
     if (refused + extra != 0) std.debug.print("\n  D1 = binaryang {s}: {d} listed but refused, {d} known but unlisted\n", .{ defs.source.version, refused, extra });
     try std.testing.expectEqual(@as(usize, 0), refused + extra);
+}
+
+// 🔒 Letter C50 item 2 (contract v44): a `try_table` of 10,001 catch clauses is refused before they
+// are allocated; 10,000 decode. Each clause here is `catch_all 0` (kind 2, label 0).
+test "C50: try_table catch clauses are limited to 10,000" {
+    const a = std.testing.allocator;
+    const body = struct {
+        fn f(al: std.mem.Allocator, n: usize) ![]u8 {
+            var b: std.ArrayList(u8) = .empty;
+            try b.appendSlice(al, &.{ 0x1f, 0x40 }); // try_table, empty block type
+            var v = n;
+            while (true) {
+                var byte: u8 = @intCast(v & 0x7f);
+                v >>= 7;
+                if (v != 0) byte |= 0x80;
+                try b.append(al, byte);
+                if (v == 0) break;
+            }
+            for (0..n) |_| try b.appendSlice(al, &.{ 0x02, 0x00 });
+            try b.appendSlice(al, &.{ 0x0b, 0x0b }); // end try_table, end function
+            return b.toOwnedSlice(al);
+        }
+    }.f;
+    const over = try body(a, max_try_table_catches + 1);
+    defer a.free(over);
+    try std.testing.expectError(error.TooManyCatches, decodeBody(a, over));
+    const at = try body(a, max_try_table_catches);
+    defer a.free(at);
+    const ir = try decodeBody(a, at);
+    freeBody(a, ir);
 }

@@ -136,6 +136,15 @@
     VOCABULARY is v32's pending migration (§2.2m: 54 of 85 matrix lines differ, by v32's direction)
   - status: ⏳ **position AGREED; vocabulary and meanings migrate ONCE, to D2, at FL1** (v32/v33). *(Until v35 this cell
     read "absent at the CLI", stale since 2026-09-21, and asked wasmrt to match v30, which v32 reversed.)*
+  - 🔒 **v44 (2026-12-01, letter C50 item 1; owner: "yes"): three ENCODING verdicts, as wasmrt 3.0.0 and wasm-tools 1.263:**
+    under `all,-multi-memory`, `memory.size` / `memory.grow` with the memory index `80 00` and a load or store whose
+    memarg flags carry `0x40` are REFUSED (multi-memory's encodings; they were accepted); under `all,-reference-types`,
+    `return_call_indirect` with an overlong table index is ACCEPTED (D2 gates only `call_indirect`'s; it was refused).
+    Measured on wazmrt with `cmem/probes/c50-feature-verdicts.ts`: all six cases (three, and their controls) agree with
+    wasm-tools; each module stays valid under `all`. Unchanged: `wasm3` excludes threads, on both (D2). ⚠️ **DIVERGENT:**
+    `atomic.fence` with a NONZERO reserved byte — wasmrt refuses it (owner, 2026-11-24); wazmrt ACCEPTS it (read
+    2026-12-01: `opcode.zig` reads the byte and ignores it). The owner decides; until then this row is open. wazmrt's
+    three verdicts: on `main`, unreleased.
 - `--max-iterations <count>`
   - wazmrt: ✅ (2026-08-19)
   - wasmrt: ✅ (T9i, 2026-09-19)
