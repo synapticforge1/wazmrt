@@ -310,8 +310,11 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
         };
     }
 
-    var module = wazmrt.decode(arena, bytes) catch |e| {
-        try out.print("error: cannot decode '{s}': {s}\n", .{ path, @errorName(e) });
+    // C50 item 3, stage A: the refusal names the absolute byte it happened at (of the assembled
+    // binary, for a `.wat`), as wasmrt's `decode failed at offset N: …` does.
+    var diag: wazmrt.Module.Diagnostic = .{};
+    var module = wazmrt.Module.decodeDiag(arena, bytes, &diag) catch |e| {
+        try out.print("error: cannot decode '{s}': decode failed at offset {d}: {s}\n", .{ path, diag.offset, @errorName(e) });
         return exit_failure;
     };
     defer module.deinit();

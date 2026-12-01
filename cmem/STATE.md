@@ -10,10 +10,10 @@ Updated: 2026-12-01, at the end of the session
 
 ## Now
 - Contract v42–v45 written by wazmrt (the pen) and pushed; ⏳ PENDING MIRROR in wasmrt's copy.
-- C50 item 3 ADOPTED (owner): decode refusals in wasmtime's words and offsets; stage A (offsets) is next.
+- C50 item 3 ADOPTED (owner): stage A (offsets) built, not committed; stage B (wasmtime's words) is next.
 - H38 migration: steps 1–3 done (this file, the router `INDEX.md`, root `CLAUDE.md`); 4–7 open.
 - The project drive is on the test machines for the platform checks (`../workspace/cmem/machine-setup.md`).
-- CI on `bf0b28e` passed; CI on `c7fdd2e` was running at the session's end (not yet read).
+- CI passed on `bf0b28e` and on `c7fdd2e` (GitHub check-runs, read 2026-12-01).
 
 ## Review
 - Run for: the release tooling, v5.0.0..v5.0.1 (round 12, class by class, the 2026-11-13 method)

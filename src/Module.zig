@@ -355,6 +355,8 @@ pub const decode_limits = struct {
 /// per-kind index spaces (imported entries first, then defined) needed to
 /// resolve export indices.
 const Decoder = struct {
+    /// Where the innermost reader that refused stood (`Diagnostic`); set by an `errdefer` at each level.
+    err_at: *?usize,
     a: std.mem.Allocator,
     comp_types: []const CompType = &.{},
     supertypes: []const ?u32 = &.{},
@@ -383,19 +385,38 @@ const Decoder = struct {
     global_init_space: std.ArrayList([]const u8) = .empty,
 };
 
+/// Where a decode refusal happened (letter C50 item 3, stage A): the ABSOLUTE byte offset in the
+/// module of the reader that refused, the innermost one when readers nest (a code entry inside the
+/// code section). A refusal after the last section (the data count, the effective type size) is at
+/// the module's end. The error itself is unchanged; this travels beside it.
+pub const Diagnostic = struct { offset: usize = 0 };
+
 /// Decode a WebAssembly binary. Caller owns the result; release with `deinit`.
 /// `bytes` may be freed afterward — the module copies out everything it keeps.
 pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Module {
+    return decodeDiag(gpa, bytes, null);
+}
+
+/// `decode`, filling `diag` with the refusal's offset when it fails.
+pub fn decodeDiag(gpa: std.mem.Allocator, bytes: []const u8, diag: ?*Diagnostic) Error!Module {
+    var r = Reader.init(bytes);
+    var err_at: ?usize = null;
+    return decodeInner(gpa, &r, &err_at) catch |e| {
+        if (diag) |dg| dg.offset = err_at orelse r.errOffset();
+        return e;
+    };
+}
+
+fn decodeInner(gpa: std.mem.Allocator, r: *Reader, err_at: *?usize) Error!Module {
     var arena = std.heap.ArenaAllocator.init(gpa);
     errdefer arena.deinit();
     const a = arena.allocator();
 
-    var r = Reader.init(bytes);
     if (!std.mem.eql(u8, try r.readBytes(4), &types.magic)) return error.BadMagic;
     const version = try r.readU32Le();
     if (version != types.supported_version) return error.UnsupportedVersion;
 
-    var d: Decoder = .{ .a = a };
+    var d: Decoder = .{ .a = a, .err_at = err_at };
     var sections: std.ArrayList(Section) = .empty;
     var functions: []const u32 = &.{};
     var tags: []const u32 = &.{};
@@ -433,7 +454,12 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Module {
             last_rank = rank;
         }
 
-        var sub = Reader.init(payload);
+        var sub = Reader.initAt(payload, offset);
+        // C50 item 3, stage A: a refusal inside this section is at `sub`'s position, unless an inner
+        // reader (a code entry) already recorded its own.
+        errdefer if (err_at.* == null) {
+            err_at.* = sub.errOffset();
+        };
         switch (id) {
             // A custom section's payload begins with a name (§5.5.3); an empty
             // section (no name) or an over-long name length is malformed.
@@ -1803,7 +1829,11 @@ fn decodeCodeSection(d: *Decoder, r: *Reader, payload_base: usize) Error![]const
         // C50 item 2 (contract v44): a function body's size, before its bytes are read.
         if (entry_size > decode_limits.function_body_bytes) return error.FunctionBodyTooLarge;
         const entry = try r.readBytes(entry_size);
-        var er = Reader.init(entry);
+        var er = Reader.initAt(entry, r.offset() - entry.len);
+        // C50 item 3, stage A: the innermost reader records where it refused (see `Diagnostic`).
+        errdefer if (d.err_at.* == null) {
+            d.err_at.* = er.errOffset();
+        };
         c.locals = try decodeLocals(d.a, &er, d.type_kinds);
         const rest = entry[er.pos..]; // instruction bytes, incl. terminating end
         const owned = try d.a.alloc(u8, rest.len);
@@ -2335,4 +2365,28 @@ test "C50: the effective type size of imports and exports" {
     const imp = [_]u8{ 0x01, 'm', 0x01, 'f', 0x00, 0x00 };
     try T.refused(error.EffectiveTypeSizeTooLarge, try T.module(a, &.{ .{ 1, ty.items }, .{ 2, try T.vec(a, 999, &imp) } }));
     try T.accepted(try T.module(a, &.{ .{ 1, ty.items }, .{ 2, try T.vec(a, 998, &imp) } }));
+}
+
+// 🔒 Letter C50 item 3, stage A: a refusal names the ABSOLUTE offset of the item that failed — its
+// first byte. Each expected offset is what `wasm-tools validate` 1.263 reported for the same bytes
+// (2026-12-01), except the magic, which wasm-tools reads as text; wasmtime names offset 0 there.
+test "C50 stage A: a decode refusal names the absolute offset of the failing item" {
+    const h = [_]u8{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 };
+    const cases = [_]struct { []const u8, Error, usize }{
+        .{ &.{ 0x00, 0x61, 0x73, 0x6e, 0x01, 0x00, 0x00, 0x00 }, error.BadMagic, 0 },
+        .{ &.{ 0x00, 0x61, 0x73, 0x6d, 0x02, 0x00, 0x00, 0x00 }, error.UnsupportedVersion, 4 },
+        // type section: (func (param <0x99>)) — the bad value-type byte, inside a section reader
+        .{ &(h ++ [_]u8{ 0x01, 0x05, 0x01, 0x60, 0x01, 0x99, 0x00 }), error.BadValType, 13 },
+        // a code entry's local of type 0x99 — a reader nested inside the code section's
+        .{ &(h ++ [_]u8{ 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x07, 0x01, 0x05, 0x01, 0x01, 0x99, 0x0b, 0x0b }), error.BadValType, 24 },
+        // a section that declares 5 payload bytes and holds 2
+        .{ &(h ++ [_]u8{ 0x01, 0x05, 0x01, 0x60 }), error.UnexpectedEof, 10 },
+        // 2,000,000 globals: the refusal is at the count's FIRST byte, not past its LEB
+        .{ &(h ++ [_]u8{ 0x06, 0x04, 0x80, 0x89, 0x7a, 0x00 }), error.TooManyGlobals, 10 },
+    };
+    for (cases) |c| {
+        var diag: Diagnostic = .{};
+        try std.testing.expectError(c[1], decodeDiag(std.testing.allocator, c[0], &diag));
+        try std.testing.expectEqual(c[2], diag.offset);
+    }
 }

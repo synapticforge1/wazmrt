@@ -9,9 +9,31 @@ const Reader = @This();
 
 bytes: []const u8,
 pos: usize = 0,
+/// The absolute offset of `bytes[0]` in the module being decoded, so a refusal can name the byte
+/// it happened at (letter C50 item 3, stage A). 0 for a reader over the whole module.
+base: usize = 0,
+/// Where the most recent read BEGAN: set by every public read, so a decoder that reads an item and
+/// then refuses it is at the item's first byte (`errOffset`). 0 until the first read.
+mark: usize = 0,
 
 pub fn init(bytes: []const u8) Reader {
     return .{ .bytes = bytes };
+}
+
+/// A reader over a slice of the module that starts at absolute offset `base`.
+pub fn initAt(bytes: []const u8, base: usize) Reader {
+    return .{ .bytes = bytes, .base = base };
+}
+
+/// The absolute offset of the next byte this reader would read.
+pub fn offset(self: Reader) usize {
+    return self.base + self.pos;
+}
+
+/// The absolute offset a refusal names: where the reader's most recent read began — the
+/// offending item's first byte, as wasm-tools reports (letter C50 item 3, stage A).
+pub fn errOffset(self: Reader) usize {
+    return self.base + self.mark;
 }
 
 pub fn remaining(self: Reader) usize {
@@ -23,6 +45,13 @@ pub fn atEnd(self: Reader) bool {
 }
 
 pub fn readByte(self: *Reader) types.DecodeError!u8 {
+    self.mark = self.pos; // an error names where this read began (`errOffset`)
+    return self.nextByte();
+}
+
+/// `readByte` without moving `mark`: the LEB128 readers' inner loop, so a refusal names the
+/// encoding's FIRST byte, not its last.
+fn nextByte(self: *Reader) types.DecodeError!u8 {
     if (self.pos >= self.bytes.len) return error.UnexpectedEof;
     defer self.pos += 1;
     return self.bytes[self.pos];
@@ -30,12 +59,14 @@ pub fn readByte(self: *Reader) types.DecodeError!u8 {
 
 /// Read the next byte without advancing (one-byte lookahead).
 pub fn peekByte(self: *Reader) types.DecodeError!u8 {
+    self.mark = self.pos; // an error names where this read began (`errOffset`)
     if (self.pos >= self.bytes.len) return error.UnexpectedEof;
     return self.bytes[self.pos];
 }
 
 /// Borrow `n` bytes from the current position without copying.
 pub fn readBytes(self: *Reader, n: usize) types.DecodeError![]const u8 {
+    self.mark = self.pos; // an error names where this read began (`errOffset`)
     if (self.remaining() < n) return error.UnexpectedEof;
     const slice = self.bytes[self.pos .. self.pos + n];
     self.pos += n;
@@ -61,10 +92,11 @@ pub fn readU32Le(self: *Reader) types.DecodeError!u32 {
 /// Read an unsigned LEB128 integer into a u32 (§5.2.2). Rejects over-long
 /// encodings and values that don't fit in 32 bits (`LebOverflow`).
 pub fn readVarU32(self: *Reader) types.DecodeError!u32 {
+    self.mark = self.pos; // an error names where this read began (`errOffset`)
     var result: u32 = 0;
     var shift: u5 = 0;
     while (true) {
-        const byte = try self.readByte();
+        const byte = try self.nextByte();
         if (shift == 28) {
             // 5th byte: only 4 value bits fit, and there must be no 6th byte.
             if (byte >> 4 != 0) return error.LebOverflow;
@@ -79,10 +111,11 @@ pub fn readVarU32(self: *Reader) types.DecodeError!u32 {
 /// Read an unsigned LEB128 integer into a u64 (§5.2.2) — for memory64 page
 /// counts and 64-bit indices. Rejects over-long encodings / >64-bit values.
 pub fn readVarU64(self: *Reader) types.DecodeError!u64 {
+    self.mark = self.pos; // an error names where this read began (`errOffset`)
     var result: u64 = 0;
     var shift: u7 = 0;
     while (true) {
-        const byte = try self.readByte();
+        const byte = try self.nextByte();
         if (shift == 63) {
             // 10th byte: only 1 value bit fits, and there must be no 11th byte.
             if (byte >> 1 != 0) return error.LebOverflow;
@@ -97,10 +130,11 @@ pub fn readVarU64(self: *Reader) types.DecodeError!u64 {
 /// Read a signed LEB128 integer into an i32 (§5.2.2). Rejects over-long
 /// encodings and values that don't sign-fit in 32 bits.
 pub fn readVarI32(self: *Reader) types.DecodeError!i32 {
+    self.mark = self.pos; // an error names where this read began (`errOffset`)
     var result: u32 = 0;
     var shift: u5 = 0;
     while (true) {
-        const byte = try self.readByte();
+        const byte = try self.nextByte();
         if (shift == 28) {
             // 5th byte: bits 4..6 must sign-extend bit 3 (value bit 31), no 6th byte.
             if (byte & 0x80 != 0) return error.LebOverflow;
@@ -120,10 +154,11 @@ pub fn readVarI32(self: *Reader) types.DecodeError!i32 {
 /// Read a signed LEB128 integer into an i64 (§5.2.2). Rejects over-long
 /// encodings and values that don't sign-fit in 64 bits.
 pub fn readVarI64(self: *Reader) types.DecodeError!i64 {
+    self.mark = self.pos; // an error names where this read began (`errOffset`)
     var result: u64 = 0;
     var shift: u6 = 0;
     while (true) {
-        const byte = try self.readByte();
+        const byte = try self.nextByte();
         if (shift == 63) {
             // 10th byte: only bit 63 fits; bits 1..6 must sign-extend it, no 11th byte.
             if (byte & 0x80 != 0) return error.LebOverflow;
@@ -146,10 +181,11 @@ pub fn readVarI64(self: *Reader) types.DecodeError!i64 {
 /// values outside the s33 range (`LebOverflow`) — bit 32 is the sign, so e.g.
 /// `0x80 0x80 0x80 0x80 0x10` (2^32) is out of range, not a positive index.
 pub fn readVarS33(self: *Reader) types.DecodeError!i64 {
+    self.mark = self.pos; // an error names where this read began (`errOffset`)
     var result: u64 = 0;
     var shift: u6 = 0;
     while (true) {
-        const byte = try self.readByte();
+        const byte = try self.nextByte();
         if (shift == 28) {
             // 5th byte: payload bit 4 (0x10) is value bit 32 = the sign; the higher
             // payload bits (0x60) must sign-extend it, and there is no 6th byte.
@@ -174,9 +210,10 @@ pub fn readVarS33(self: *Reader) types.DecodeError!i64 {
 /// clears. `max_bytes` bounds the encoding length (5 for a 32-bit LEB, 10 for a
 /// 64-bit LEB) so an over-long encoding is rejected as malformed, not spun on.
 pub fn skipLeb(self: *Reader, max_bytes: usize) types.DecodeError!void {
+    self.mark = self.pos; // an error names where this read began (`errOffset`)
     var n: usize = 0;
     while (true) {
-        const byte = try self.readByte();
+        const byte = try self.nextByte();
         n += 1;
         if (byte & 0x80 == 0) break;
         if (n >= max_bytes) return error.LebOverflow;

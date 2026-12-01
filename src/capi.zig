@@ -797,8 +797,10 @@ export fn wazmrt_module_new(
     const out_p = out orelse return errorf("wazmrt_module_new: out is NULL", .{});
     const src = (bytes orelse return errorf("wazmrt_module_new: bytes is NULL", .{}))[0..len];
 
-    var m = Module.decode(alloc, src) catch |err| {
-        return errorf("failed to decode module: {s}", .{@errorName(err)});
+    // C50 item 3, stage A: wasmrt's form, with the absolute byte the refusal happened at.
+    var diag: Module.Diagnostic = .{};
+    var m = Module.decodeDiag(alloc, src, &diag) catch |err| {
+        return errorf("decode failed at offset {d}: {s}", .{ diag.offset, @errorName(err) });
     };
     errdefer m.deinit();
 

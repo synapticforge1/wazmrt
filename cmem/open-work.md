@@ -406,8 +406,13 @@ Waiting).
       which wasmrt mirrors — move the oldest entries down, as v43 did.
     - 🔜 **Item 3 — ADOPTED (owner, 2026-12-01: "Adopt item 3"): every DECODE refusal in wasmtime's words, at
       wasmtime's byte offset** (`decode failed at offset N: <words>`, CLI and C ABI), as wasmrt 3.0.0. Scoped:
-      - A. Offsets: section readers start at 0 today (only the code section knows its base); give the decoder an
-        absolute base and a diagnostic (offset, detail) beside the error, which stays a Zig error name.
+      - ✅ A. Offsets — DONE 2026-12-01, not committed: `Reader.base` (each section and code entry reader knows
+        its absolute start) and `Reader.mark` (where the latest read BEGAN; the LEB loops use a private `nextByte`),
+        so a refusal names the failing item's FIRST byte; `Module.decodeDiag` fills `Diagnostic.offset` (the
+        innermost reader wins, by `errdefer`). CLI `decode failed at offset N: <error>`; C ABI the same. Six cases
+        equal wasm-tools 1.263 (version 4, value type 13, local 24, truncated 10, count 10; magic 0 = wasmtime);
+        a test pins them; three mutants caught. A refusal after the last section names the last read's start:
+        stage B checks those (data count, effective type size) against wasm-tools.
       - B. Words: map each of ~50 `DecodeError`s, with the byte they name (`invalid leading byte (0x99) for type`,
         `illegal opcode: 0x27`, …). The ORACLE is `wasm-tools validate` on the same bytes — a differential corpus of
         one-byte corruptions, as wasmrt measured — NOT wasmrt's source (§1a: reading it for design needs the owner).

@@ -1270,6 +1270,14 @@
 # implementation limits (`Module.decode_limits`): sixteen count checks, the effective-type-size sum
 # and the try_table catch count, each with its own error name.
 
-wazmrt.exe  1051136
-wazmrt.lib  1089222
-wazmrt.dll  941056
+# 2026-12-01 — **letter C50 item 3, stage A** (owner: "proceed with C50 stage A"): a decode refusal
+# names its absolute offset. **exe +2,048, dll +2,048**, measured in this directory with `zig build
+# size -Doptimize=small`. What bought the bytes: `Reader.base` / `Reader.mark` and the mark set by
+# every public read (the LEB loops moved to a private `nextByte`), `Module.decodeDiag` with its
+# `errdefer`s, and the offset in the CLI's and the C ABI's message. ⚠️ The lib read 278 UNDER its
+# ceiling after the `atomic.fence` change and 2,698 over now, so its step is not a clean delta (the
+# cache-path dependence above); its ceiling keeps the convention, measured − 22: +2,676.
+
+wazmrt.exe  1053184
+wazmrt.lib  1091898
+wazmrt.dll  943104
