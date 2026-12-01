@@ -229,8 +229,9 @@ come from root.
 
 | ceiling | default | status |
 | --- | --- | --- |
-| max linear memory | **`1 << 30`** (1 GiB) | ✅ **AGREED** — verified in both, 2026-08-19; v42: summed at growth too |
+| max linear memory | **`1 << 30`** (1 GiB) | ✅ **AGREED** — verified in both, 2026-08-19; v42: summed at growth too; v43: tables join it |
 | max table elements | **`1 << 27`** (128 M) | ✅ **AGREED** — verified in both, 2026-08-19; v42: summed at growth too |
+| max GC bytes (notional) | **`1 << 28`** (256 MiB) | 🆕 v43 — agreed 2026-12-01; both built, unreleased (§2.2 `--max-gc-bytes`) |
 
 🔒 **v42 (2026-12-01, letter C58):** both memory and table ceilings are a TOTAL per instance, at growth as at
 instantiation: a grow sums the memories (tables) of the instance that DEFINED the one growing, so an imported memory

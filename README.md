@@ -70,6 +70,8 @@ except for a security fix that closes a fail-open, which the owner may ship as a
 
 | Version | What changed | How to migrate |
 | --- | --- | --- |
+| next (unreleased) | `--max-memory` / `--max-table-elems` are checked as a TOTAL at `memory.grow` / `table.grow` (they were checked per memory or table there), and `--max-memory` now counts table entries at 8 bytes each: a run can refuse a grow or a module that `5.0.1` allowed | raise `--max-memory` by 8 bytes per table entry the module uses |
+| next (unreleased) | GC objects are limited to 256 MiB of notional bytes (`--max-gc-bytes`), beside the 16 Mi object limit | raise it with `--max-gc-bytes <size>` |
 | `5.0.0` | a table INITIALIZER (`(table 1 funcref (ref.null func))`, binary `0x40 0x00 …`) needs `function-references` (binaryang D2 2.2.0's encoding rule); it was accepted under every `--features` list, `-all` and `mvp` included. Its expression is now feature-gated like any other constant expression | add `function-references` to an explicit `--features` list (`wasm3` and `all` include it), or declare the table without an initializer and fill it with an element segment |
 | `4.0.0` | value types follow binaryang D2 2.2.0's type rule (wasm-tools'): the GC types (`anyref`, `eqref`, `i31ref`, struct, array, the bottoms, and their `(ref …)` forms) and `exnref` need `reference-types` as well as `gc` / `exceptions`; and `(ref func)` / `(ref extern)` need `function-references` even with `gc` on (gc stands in only for a concrete `(ref $t)`) | add `reference-types` (or `function-references`) to an explicit `--features` list; presets `wasm2` and up already include `reference-types` |
 | `3.0.0` | `--features` takes binaryang D2's MEANINGS. **`wasm3` no longer includes `threads`** (D2's `wasm3` is the specification's release 3.0, which has none) | write `--features wasm3,threads` |
@@ -320,7 +322,10 @@ mean to pass one of these spellings to the guest on purpose.
 A guest's linear memory is capped at **1 GiB** by default — a module declares its
 own memory size, and a few bytes can ask for gigabytes. Raise or lower it with
 `--max-memory <size>` (`512M`, `2G`, or a plain byte count); a module that asks
-for more is refused with `MemoryLimitExceeded`. Memory within the cap costs
+for more is refused with `MemoryLimitExceeded`. The cap is ONE budget for all of an
+instance's memories AND tables, each table entry counting 8 bytes, and it is checked
+at `memory.grow` and `table.grow` as well as at instantiation (since the release
+after `5.0.1`; the same rule as wasmrt). Memory within the cap costs
 address space rather than RAM — it is committed by the OS as the guest touches
 it, so declaring a large memory is cheap until it is used.
 
@@ -332,8 +337,11 @@ gigabytes from a few bytes of source.
 
 Guests using the GC proposal have a second ceiling: wazmrt allocates GC objects
 without collecting them (they live until the instance is dropped), so a module
-is limited to **16 Mi live objects** and one that allocates past that traps with
-`GcHeapExhausted` rather than consuming the host's memory. Exceptions boxed by
+is limited to **16 Mi live objects** and **256 MiB of GC objects**, counted as an
+8-byte header per object plus each field's declared width (an `i8` array of 1,000
+is 1,008 bytes; set it with `--max-gc-bytes <size>`). One that allocates past
+either traps with `GcHeapExhausted` before the object is allocated, rather than
+consuming the host's memory. Exceptions boxed by
 `catch_ref` are bounded the same way, per call.
 
 Guest recursion is limited to **512 nested calls**, after which the call traps

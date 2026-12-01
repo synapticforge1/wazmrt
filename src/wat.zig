@@ -7360,6 +7360,7 @@ test "a defined table larger than the entry budget is refused at instantiation" 
 // 🔒 Letter C58 (owner 2026-12-01: "yes"): `--max-memory` / `--max-table-elems` are a TOTAL per
 // instance at growth, as at instantiation. Before, each grow compared ONE memory (table) with the
 // whole ceiling, so the third grow below was granted: memory $b alone (3 pages) fitted 4 pages.
+// (Since v43 the tables' entries cost 8 bytes each in the same budget, hence the `+ 4 * 8`.)
 test "C58: memory.grow and table.grow are summed over the instance's memories and tables" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -7374,7 +7375,7 @@ test "C58: memory.grow and table.grow are summed over the instance's memories an
         \\  (func (export "gu") (param i32) (result i32) (table.grow $u (ref.null func) (local.get 0))))
     ));
     var inst: interp.Instance = undefined;
-    try inst.instantiateWithImports(a, &m, .{ .max_memory_bytes = 4 * 65536, .max_table_elems = 4 });
+    try inst.instantiateWithImports(a, &m, .{ .max_memory_bytes = 4 * 65536 + 4 * 8, .max_table_elems = 4 });
     defer inst.deinit();
     const grow = struct {
         fn f(i: *interp.Instance, name: []const u8, n: i32) !i32 {
@@ -7393,6 +7394,130 @@ test "C58: memory.grow and table.grow are summed over the instance's memories an
     try std.testing.expectEqual(@as(i32, -1), try grow(&inst, "gt", 1));
     // A grow of 0 is still granted at the ceiling.
     try std.testing.expectEqual(@as(i32, 2), try grow(&inst, "gb", 0));
+}
+
+// 🔒 Contract v43 (letter H47 step 1): `--max-memory` is ONE byte budget for the memories AND the
+// tables, 8 bytes per entry. The numbers are wasmrt's measurement (letter C61): `(memory 1)
+// (table 1 funcref)` under 128 KiB — 65,536 + 8,192 × 8 = 131,072 bytes is exactly the budget.
+test "v43: memories and tables share one byte budget, 8 bytes per table entry" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var m = try Module.decode(a, try assemble(a,
+        \\(module
+        \\  (memory 1) (table 1 funcref)
+        \\  (func (export "gm") (param i32) (result i32) (memory.grow (local.get 0)))
+        \\  (func (export "gt") (param i32) (result i32) (table.grow (ref.null func) (local.get 0))))
+    ));
+    const grow = struct {
+        fn f(i: *interp.Instance, name: []const u8, n: i32) !i32 {
+            return interp.asI32((try i.invoke(name, &.{interp.i32Value(n)}))[0]);
+        }
+    }.f;
+    {
+        var inst: interp.Instance = undefined;
+        try inst.instantiateWithImports(a, &m, .{ .max_memory_bytes = 128 * 1024 });
+        defer inst.deinit();
+        try std.testing.expectEqual(@as(i32, -1), try grow(&inst, "gt", 8192)); // one entry too many
+        try std.testing.expectEqual(@as(i32, 1), try grow(&inst, "gt", 8191)); // exactly the budget
+        try std.testing.expectEqual(@as(i32, -1), try grow(&inst, "gm", 1)); // the tables spent the rest
+    }
+    {
+        // The other way round: memory first, then the table has 8 bytes of room for one entry.
+        var inst: interp.Instance = undefined;
+        try inst.instantiateWithImports(a, &m, .{ .max_memory_bytes = 2 * 65536 + 2 * 8 });
+        defer inst.deinit();
+        try std.testing.expectEqual(@as(i32, 1), try grow(&inst, "gm", 1));
+        try std.testing.expectEqual(@as(i32, 1), try grow(&inst, "gt", 1));
+        try std.testing.expectEqual(@as(i32, -1), try grow(&inst, "gt", 1));
+    }
+}
+
+test "v43: at instantiation, memories and tables over the one budget refuse the table" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 1 page + 8,193 entries = 131,080 bytes, 8 over 128 KiB: the table is refused.
+    var over = try Module.decode(a, try assemble(a, "(module (memory 1) (table 8193 funcref))"));
+    var refused: interp.Instance = undefined;
+    try std.testing.expectError(error.TableLimitExceeded, refused.instantiateWithImports(a, &over, .{ .max_memory_bytes = 128 * 1024 }));
+    // Exactly the budget instantiates.
+    var exact = try Module.decode(a, try assemble(a, "(module (memory 1) (table 8192 funcref))"));
+    var inst: interp.Instance = undefined;
+    try inst.instantiateWithImports(a, &exact, .{ .max_memory_bytes = 128 * 1024 });
+    inst.deinit();
+    // The memories alone over the budget are still a MEMORY refusal.
+    var mem = try Module.decode(a, try assemble(a, "(module (memory 3) (table 1 funcref))"));
+    var refused_mem: interp.Instance = undefined;
+    try std.testing.expectError(error.MemoryLimitExceeded, refused_mem.instantiateWithImports(a, &mem, .{ .max_memory_bytes = 128 * 1024 }));
+}
+
+// 🔒 Contract v43 (letter H47 step 2): `--max-gc-bytes` bounds GC objects by NOTIONAL bytes — 8 per
+// object plus each field's or element's declared width — and is charged BEFORE the fields exist.
+test "v43: GC objects are charged notional bytes, header plus declared widths" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var m = try Module.decode(a, try assemble(a,
+        \\(module
+        \\  (type $b (array (mut i8)))
+        \\  (type $s (struct (field i32) (field i64) (field (ref null any))))
+        \\  (func (export "bytes") (param i32) (result i32) (drop (array.new_default $b (local.get 0))) (i32.const 1))
+        \\  (func (export "s") (result i32) (drop (struct.new_default $s)) (i32.const 1)))
+    ));
+    var inst: interp.Instance = undefined;
+    // 1,024 notional bytes: an i8 array of 1,016 is 8 + 1,016 = exactly the budget.
+    try inst.instantiateWithImports(a, &m, .{ .max_gc_bytes = 1024 + 28 });
+    defer inst.deinit();
+    try std.testing.expectEqual(@as(i32, 1), interp.asI32((try inst.invoke("bytes", &.{interp.i32Value(1016)}))[0]));
+    // The struct is 8 + 4 + 8 + 8 = 28 bytes: it fits exactly, and nothing more does.
+    try std.testing.expectEqual(@as(i32, 1), interp.asI32((try inst.invoke("s", &.{}))[0]));
+    try std.testing.expectEqual(@as(u64, 1024 + 28), inst.gc_bytes);
+    try std.testing.expectError(error.GcHeapExhausted, inst.invoke("bytes", &.{interp.i32Value(0)}));
+    try std.testing.expectError(error.GcHeapExhausted, inst.invoke("s", &.{}));
+}
+
+test "v43: an array over the GC byte budget is refused before it is allocated" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var m = try Module.decode(a, try assemble(a,
+        \\(module
+        \\  (type $b (array (mut i8)))
+        \\  (func (export "f") (param i32) (result i32) (drop (array.new_default $b (local.get 0))) (i32.const 1)))
+    ));
+    {
+        var inst: interp.Instance = undefined;
+        try inst.instantiateWithImports(a, &m, .{ .max_gc_bytes = 1024 });
+        defer inst.deinit();
+        try std.testing.expectError(error.GcHeapExhausted, inst.invoke("f", &.{interp.i32Value(2000)}));
+        try std.testing.expectEqual(@as(u64, 0), inst.gc_bytes); // nothing was charged
+    }
+    {
+        // The default budget refuses a guest-chosen 2^32 − 1 elements outright. Before v43 this
+        // allocated and filled 2^32 − 1 eight-byte slots (32 GiB) before any ceiling was checked.
+        var inst: interp.Instance = undefined;
+        try inst.instantiate(a, &m);
+        defer inst.deinit();
+        try std.testing.expectError(error.GcHeapExhausted, inst.invoke("f", &.{interp.i32Value(-1)}));
+    }
+}
+
+test "v43: a global initializer is charged against the GC byte budget too" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var m = try Module.decode(a, try assemble(a,
+        \\(module
+        \\  (type $b (array (mut i8)))
+        \\  (global $g (ref $b) (array.new_default $b (i32.const 2000))))
+    ));
+    var refused: interp.Instance = undefined;
+    try std.testing.expectError(error.GcHeapExhausted, refused.instantiateWithImports(a, &m, .{ .max_gc_bytes = 1024 }));
+    var inst: interp.Instance = undefined;
+    try inst.instantiateWithImports(a, &m, .{ .max_gc_bytes = 2008 });
+    defer inst.deinit();
+    try std.testing.expectEqual(@as(u64, 2008), inst.gc_bytes); // carried into the instance
 }
 
 // The same rule as wasmrt 4.1.0's `an_imported_memory_grows_against_its_defining_instances_budget`:

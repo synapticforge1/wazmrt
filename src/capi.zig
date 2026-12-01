@@ -275,6 +275,7 @@ pub const Config = struct {
     max_memory_bytes: u64 = 0,
     max_table_elements: u64 = 0,
     max_gc_objects: u64 = 0,
+    max_gc_bytes: u64 = 0,
     max_exception_boxes: u64 = 0,
     max_call_depth: u32 = 0,
     max_iterations: u64 = 0,
@@ -338,6 +339,14 @@ export fn wazmrt_config_set_max_gc_objects(c: ?*Config, n: u64) void {
     };
 }
 
+/// The notional bytes of GC objects an instance may hold (contract v43; default 256 MiB): an
+/// 8-byte header per object plus each field's declared width. 0 leaves the value unchanged.
+export fn wazmrt_config_set_max_gc_bytes(c: ?*Config, n: u64) void {
+    if (c) |cfg| if (n != 0) {
+        cfg.max_gc_bytes = n;
+    };
+}
+
 export fn wazmrt_config_set_max_exception_boxes(c: ?*Config, n: u64) void {
     if (c) |cfg| if (n != 0) {
         cfg.max_exception_boxes = n;
@@ -387,6 +396,7 @@ pub const Engine = struct {
     max_memory_bytes: usize = interp.default_max_memory_bytes,
     max_table_elems: usize = interp.default_max_table_elems,
     max_gc_objects: usize = interp.default_max_gc_objects,
+    max_gc_bytes: u64 = interp.default_max_gc_bytes,
     max_exn_boxes: usize = interp.default_max_exn_boxes,
     max_call_depth: usize = interp.default_max_call_depth,
     max_iterations: u64 = interp.default_max_iterations,
@@ -445,6 +455,7 @@ export fn wazmrt_engine_new_with_config(c: ?*const Config, err_out: ?*?*Error) ?
     if (cfg.max_memory_bytes != 0) e.max_memory_bytes = cap(cfg.max_memory_bytes);
     if (cfg.max_table_elements != 0) e.max_table_elems = cap(cfg.max_table_elements);
     if (cfg.max_gc_objects != 0) e.max_gc_objects = cap(cfg.max_gc_objects);
+    if (cfg.max_gc_bytes != 0) e.max_gc_bytes = cfg.max_gc_bytes;
     if (cfg.max_exception_boxes != 0) e.max_exn_boxes = cap(cfg.max_exception_boxes);
     if (cfg.max_call_depth != 0) e.max_call_depth = cfg.max_call_depth;
     if (cfg.max_iterations != 0) e.max_iterations = cfg.max_iterations;
@@ -1904,6 +1915,7 @@ fn resolveImports(
         .max_memory_bytes = lk.engine.max_memory_bytes,
         .max_table_elems = lk.engine.max_table_elems,
         .max_gc_objects = lk.engine.max_gc_objects,
+        .max_gc_bytes = lk.engine.max_gc_bytes,
         .max_exn_boxes = lk.engine.max_exn_boxes,
         .max_call_depth = lk.engine.max_call_depth,
         .max_iterations = lk.engine.max_iterations,

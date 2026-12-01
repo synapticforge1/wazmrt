@@ -563,6 +563,8 @@ fn printHelp(out: *Io.Writer, prog: []const u8) !void {
         \\  --max-memory <size>         linear-memory ceiling for a WASI command (default 1G; e.g. 512M, 2G)
         \\                              the default ceiling applies to every run mode
         \\  --max-table-elems <count>   table-entry ceiling (default 128M; e.g. 1M, 100000)
+        \\                              each entry also costs 8 bytes of --max-memory
+        \\  --max-gc-bytes <size>       GC-object ceiling in notional bytes (default 256M)
         \\  --max-iterations <count>    stop a guest that never returns (default 1G; 0 = no limit)
         \\                              one iteration = one loop back-edge or one tail call
         \\  --                          end wazmrt flags; the rest is the guest's argv
@@ -1196,7 +1198,7 @@ fn choosePinDb(shared_exists: bool, own_exists: bool, sibling_exists: bool) PinD
 /// out a second time is a list that will drift* is a rule this project has paid
 /// for repeatedly, and a drifted copy here would mean a flag that is parsed but
 /// never warned about, or warned about but not parsed.
-const flags_with_value = [_][]const u8{ "--dir", "--ro-dir", "--env", "--verify", "--pins", "--max-memory", "--max-table-elems", "--max-iterations" };
+const flags_with_value = [_][]const u8{ "--dir", "--ro-dir", "--env", "--verify", "--pins", "--max-memory", "--max-table-elems", "--max-gc-bytes", "--max-iterations" };
 ///
 /// 🚨 **`--allow-symlink` WAS MISSING FROM THIS LIST AND IT DISARMED THE VERIFY GATE.**
 /// `runWasi` parses it in its own flag loop, but `flagRegion` never knew about it, so the region
@@ -1842,11 +1844,13 @@ fn runWasi(
     //   --dir <host>[:<guest>]      read-write preopen (the guest's only files)
     //   --ro-dir <host>[:<guest>]   read-only preopen (no write/create/delete)
     //   --env KEY=VAL               one environment variable for the guest
-    //   --max-memory <size>         linear-memory ceiling (default 1G)
+    //   --max-memory <size>         memory + 8 bytes per table entry (default 1G)
+    //   --max-gc-bytes <size>       notional GC bytes (default 256M; contract v43)
     //   --                          end of wazmrt flags; the rest is guest argv
     var environ: std.ArrayList([]const u8) = .empty;
     var max_memory: usize = interp.default_max_memory_bytes;
     var max_table_elems: usize = interp.default_max_table_elems;
+    var max_gc_bytes: u64 = interp.default_max_gc_bytes;
     var rest = wasi_args;
     // 🔒 Symlink CREATION is off unless asked for — see `wasi.readWriteRights`.
     var allow_symlink = false;
@@ -1868,6 +1872,14 @@ fn runWasi(
         if (std.mem.eql(u8, flag, "--max-table-elems") and rest.len >= 2) {
             max_table_elems = parseSize(rest[1]) orelse {
                 try out.print("error: --max-table-elems '{s}': expected a count like 1M or 100000\n", .{rest[1]});
+                return 1;
+            };
+            rest = rest[2..];
+            continue :flags;
+        }
+        if (std.mem.eql(u8, flag, "--max-gc-bytes") and rest.len >= 2) {
+            max_gc_bytes = parseSize(rest[1]) orelse {
+                try out.print("error: --max-gc-bytes '{s}': expected a size like 256M or 1G\n", .{rest[1]});
                 return 1;
             };
             rest = rest[2..];
@@ -1960,7 +1972,7 @@ fn runWasi(
     }
 
     var inst: interp.Instance = undefined;
-    try inst.instantiateWithImports(arena, module, .{ .funcs = funcs.items, .max_memory_bytes = max_memory, .max_table_elems = max_table_elems, .max_iterations = max_iterations });
+    try inst.instantiateWithImports(arena, module, .{ .funcs = funcs.items, .max_memory_bytes = max_memory, .max_table_elems = max_table_elems, .max_gc_bytes = max_gc_bytes, .max_iterations = max_iterations });
     defer inst.deinit();
     wasi.memory = inst.memory0(); // module memory now exists
 

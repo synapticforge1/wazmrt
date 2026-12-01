@@ -174,6 +174,55 @@ pub const default_max_iterations: u64 = 1 << 30;
 /// the field slices is bounded only indirectly. It is a backstop, not a budget.
 pub const default_max_gc_objects: usize = 1 << 24;
 
+/// 🔒 **Ceiling on the NOTIONAL bytes of an instance's GC objects** (contract v43, `--max-gc-bytes`;
+/// letters H47 step 2, C61). Notional, not stored: `gc_header_bytes` per object plus each field's or
+/// element's DECLARED width (`gcNotionalWidth`), so one program meets the ceiling at the same point
+/// on wasmrt and wazmrt whatever each stores. wazmrt keeps one 8-byte `Value` per field, so the
+/// stored size is at most 8 × this (2 GiB at the default). It sits BESIDE `max_gc_objects` and is
+/// charged BEFORE an object's fields are allocated: a guest-chosen `array.new` length used to be
+/// allocated (up to 2^32 − 1 slots, 32 GiB) and filled before any ceiling was checked.
+pub const default_max_gc_bytes: u64 = 1 << 28;
+
+/// The notional header every GC object is charged (contract v43).
+pub const gc_header_bytes: u64 = 8;
+
+/// The notional width of one GC field or array element (contract v43): i8 1, i16 2, i32 / f32 4,
+/// i64 / f64 8, v128 16, a reference 8.
+fn gcNotionalWidth(storage: Module.StorageType) u64 {
+    return switch (storage) {
+        .i8 => 1,
+        .i16 => 2,
+        .val => |v| switch (v) {
+            .i32, .f32 => 4,
+            .i64, .f64 => 8,
+            .v128 => 16,
+            else => 8, // every reference type
+        },
+    };
+}
+
+/// The notional size of a struct with `fields`.
+fn gcStructNotional(fields: []const Module.FieldType) u64 {
+    var n: u64 = gc_header_bytes;
+    for (fields) |f| n += gcNotionalWidth(f.storage);
+    return n;
+}
+
+/// The notional size of an array of `len` elements of `storage` (saturating: past u64 is "too big").
+fn gcArrayNotional(storage: Module.StorageType, len: u64) u64 {
+    const body = std.math.mul(u64, gcNotionalWidth(storage), len) catch return std.math.maxInt(u64);
+    return std.math.add(u64, gc_header_bytes, body) catch std.math.maxInt(u64);
+}
+
+/// Charge one GC object of `notional` bytes against both GC ceilings, BEFORE its fields are allocated
+/// (contract v43). `heap_len` objects exist; `used` is the running notional total, raised on success.
+fn chargeGc(heap_len: usize, max_objects: usize, used: *u64, max_bytes: u64, notional: u64) Error!void {
+    if (heap_len >= max_objects) return error.GcHeapExhausted;
+    const total = std.math.add(u64, used.*, notional) catch return error.GcHeapExhausted;
+    if (total > max_bytes) return error.GcHeapExhausted;
+    used.* = total;
+}
+
 /// How many re-export hops `definingFunc` will follow before giving up. A valid
 /// module graph is acyclic, so this is a hang-guard rather than a policy: an
 /// import chain long enough to hit it is malformed, and answering "unknown type"
@@ -989,6 +1038,10 @@ pub const Instance = struct {
     /// (the C ABI's `wazmrt_config_set_max_*`); the defaults are unchanged, so
     /// nothing that did not ask for a different value behaves differently.
     max_gc_objects: usize = default_max_gc_objects,
+    /// Ceiling on the NOTIONAL bytes of this instance's GC objects, and the running total charged
+    /// against it (`chargeGc`; contract v43, `--max-gc-bytes`).
+    max_gc_bytes: u64 = default_max_gc_bytes,
+    gc_bytes: u64 = 0,
     max_exn_boxes: usize = default_max_exn_boxes,
     max_call_depth: usize = default_max_call_depth,
     /// Iteration ceiling for one top-level invocation (`0` = unlimited). See
@@ -1109,20 +1162,34 @@ pub const Instance = struct {
         memories: []const *Memory,
         tables: []const *Table,
 
-        /// Total bytes of the defined memories, counting `grown` at `new_len` bytes.
-        pub fn memoryBytesWith(self: *const Budget, grown: *const Memory, new_len: usize) ?usize {
-            var total: usize = 0;
-            for (self.memories) |m| total = std.math.add(usize, total, if (m == grown) new_len else m.bytes.len) catch return null;
+        /// Total entries of the defined tables, counting `grown` at `new_len` entries.
+        pub fn tableElemsWith(self: *const Budget, grown: ?*const Table, new_len: u64) ?u64 {
+            var total: u64 = 0;
+            for (self.tables) |t| {
+                const n: u64 = if (grown != null and t == grown.?) new_len else t.entries.len;
+                total = std.math.add(u64, total, n) catch return null;
+            }
             return total;
         }
 
-        /// Total entries of the defined tables, counting `grown` at `new_len` entries.
-        pub fn tableElemsWith(self: *const Budget, grown: *const Table, new_len: u64) ?u64 {
-            var total: u64 = 0;
-            for (self.tables) |t| total = std.math.add(u64, total, if (t == grown) new_len else t.entries.len) catch return null;
-            return total;
+        /// 🔒 **The ONE byte budget `--max-memory` sets** (contract v43; letter H47 step 1): the
+        /// defined memories' bytes plus `table_entry_bytes` per defined table entry, counting one
+        /// memory OR one table at its new size. Null on overflow (which is over any budget).
+        pub fn bytesWith(self: *const Budget, mem: ?*const Memory, mem_len: usize, tab: ?*const Table, tab_len: u64) ?u64 {
+            var m: u64 = 0;
+            for (self.memories) |x| {
+                const n: u64 = if (mem != null and x == mem.?) mem_len else x.bytes.len;
+                m = std.math.add(u64, m, n) catch return null;
+            }
+            const e = self.tableElemsWith(tab, tab_len) orelse return null;
+            const t = std.math.mul(u64, e, table_entry_bytes) catch return null;
+            return std.math.add(u64, m, t) catch null;
         }
     };
+
+    /// The bytes one table entry costs in `--max-memory`'s budget (contract v43): a fixed 8 on every
+    /// host — wazmrt's real slot (`Value` is a u64) and rsxtk's pointer on the 64-bit platforms.
+    pub const table_entry_bytes: u64 = 8;
 
     /// Memory index 0, or null if the module has no memory. The WASI host and the
     /// C ABI speak the conventional single memory through this.
@@ -1187,6 +1254,8 @@ pub const Instance = struct {
         /// See the same-named fields on `Instance`. Defaults preserve the previous
         /// hard-coded behaviour exactly.
         max_gc_objects: usize = default_max_gc_objects,
+        /// Ceiling on the notional bytes of GC objects (contract v43, `--max-gc-bytes`).
+        max_gc_bytes: u64 = default_max_gc_bytes,
         max_exn_boxes: usize = default_max_exn_boxes,
         max_call_depth: usize = default_max_call_depth,
         /// Iteration ceiling per top-level invocation (`0` = unlimited). See
@@ -1494,6 +1563,7 @@ pub const Instance = struct {
         // into the returned instance; `errdefer` frees it if init fails after an
         // object was created (field slices are arena-backed, freed with `arena`).
         var gc_heap: std.ArrayList(HeapObject) = .empty;
+        var gc_bytes: u64 = 0; // notional bytes charged by const-expr objects (contract v43)
         errdefer gc_heap.deinit(gpa);
 
         // Imported globals occupy the head of the index space and BORROW the
@@ -1526,6 +1596,8 @@ pub const Instance = struct {
                     .gpa = gpa,
                     .store_slot = store_slot,
                     .max_gc_objects = imports.max_gc_objects,
+                    .gc_bytes = &gc_bytes,
+                    .max_gc_bytes = imports.max_gc_bytes,
                 }, init_expr);
             }
         }
@@ -1620,6 +1692,12 @@ pub const Instance = struct {
                 const min_elems = std.math.cast(usize, tt.limits.min) orelse return error.TableLimitExceeded;
                 total_table_elems = std.math.add(usize, total_table_elems, min_elems) catch return error.TableLimitExceeded;
                 if (total_table_elems > imports.max_table_elems) return error.TableLimitExceeded;
+                // 🔒 v43 (letter H47 step 1): the memories (already checked alone, above) and the
+                // tables share `--max-memory`'s one byte budget, 8 bytes per entry; the table that
+                // does not fit is the one refused, as on wasmrt.
+                const table_bytes = std.math.mul(u64, total_table_elems, table_entry_bytes) catch return error.TableLimitExceeded;
+                const all_bytes = std.math.add(u64, total_memory_bytes, table_bytes) catch return error.TableLimitExceeded;
+                if (all_bytes > imports.max_memory_bytes) return error.TableLimitExceeded;
                 const entries = try gpa.alloc(Value, tt.limits.min);
                 // A table declared with an explicit initializer (§5.5.6's
                 // `0x40` form) starts with every slot holding that value, not
@@ -1637,6 +1715,8 @@ pub const Instance = struct {
                         .gpa = gpa,
                         .store_slot = store_slot,
                         .max_gc_objects = imports.max_gc_objects,
+                        .gc_bytes = &gc_bytes,
+                        .max_gc_bytes = imports.max_gc_bytes,
                     }, ie) catch |e| {
                         gpa.free(entries);
                         return e;
@@ -1686,6 +1766,8 @@ pub const Instance = struct {
                 .gpa = gpa,
                 .store_slot = store_slot,
                 .max_gc_objects = imports.max_gc_objects,
+                .gc_bytes = &gc_bytes,
+                .max_gc_bytes = imports.max_gc_bytes,
             }, ex);
             dropped.* = elem.mode != .passive;
         }
@@ -1722,6 +1804,8 @@ pub const Instance = struct {
             .max_memory_bytes = imports.max_memory_bytes,
             .max_table_elems = imports.max_table_elems,
             .max_gc_objects = imports.max_gc_objects,
+            .max_gc_bytes = imports.max_gc_bytes,
+            .gc_bytes = gc_bytes,
             .max_exn_boxes = imports.max_exn_boxes,
             .max_call_depth = imports.max_call_depth,
             .max_iterations = imports.max_iterations,
@@ -1989,6 +2073,12 @@ pub const Instance = struct {
     /// it crosses a module boundary.
     fn allocObject(self: *Instance, type_index: u32, fields: []Value) Error!Value {
         return self.allocObjectDesc(type_index, fields, null_ref);
+    }
+
+    /// Charge one GC object of `notional` bytes (contract v43) BEFORE its fields are allocated, so a
+    /// guest-chosen array length is refused before the host is asked for the memory.
+    fn chargeObject(self: *Instance, notional: u64) Error!void {
+        return chargeGc(self.gc_heap.items.len, self.max_gc_objects, &self.gc_bytes, self.max_gc_bytes, notional);
     }
 
     /// `allocObject` with a custom-descriptors descriptor value attached.
@@ -2843,6 +2933,7 @@ const Frame = struct {
                 .struct_new => {
                     const sf = self.inst.module.structFields(instr.imm.gc_type).?;
                     for (sf) |f| if (fieldIsV128(f.storage)) return error.UnsupportedInstruction;
+                    try self.inst.chargeObject(gcStructNotional(sf)); // contract v43: before the fields
                     const obj = try self.inst.arena.allocator().alloc(Value, sf.len);
                     const base = std.math.sub(usize, self.vstack.items.len, sf.len) catch return error.StackUnderflow;
                     for (sf, 0..) |f, k| obj[k] = packField(f.storage, self.vstack.items[base + k]);
@@ -2853,6 +2944,7 @@ const Frame = struct {
                 .struct_new_default => {
                     const sf = self.inst.module.structFields(instr.imm.gc_type).?;
                     for (sf) |f| if (fieldIsV128(f.storage)) return error.UnsupportedInstruction;
+                    try self.inst.chargeObject(gcStructNotional(sf));
                     const obj = try self.inst.arena.allocator().alloc(Value, sf.len);
                     for (sf, 0..) |f, k| obj[k] = if (f.storage.unpacked().isRef()) null_ref else 0;
                     try self.pushU64(try self.inst.allocObject(instr.imm.gc_type, obj));
@@ -2870,6 +2962,7 @@ const Frame = struct {
                     // read so the trap does not depend on how many operands the
                     // type happens to have.
                     if (desc == null_ref) return error.NullDescriptor;
+                    try self.inst.chargeObject(gcStructNotional(sf));
                     const obj = try self.inst.arena.allocator().alloc(Value, sf.len);
                     if (instr.op == .struct_new_desc) {
                         const base = std.math.sub(usize, self.vstack.items.len, sf.len) catch return error.StackUnderflow;
@@ -2926,6 +3019,9 @@ const Frame = struct {
                     if (fieldIsV128(f.storage)) return error.UnsupportedInstruction;
                     const len = @as(u32, @bitCast(self.popI32()));
                     const init_v = packField(f.storage, self.pop());
+                    // 🔒 Charged BEFORE the allocation (contract v43): a guest-chosen `len` up to 2^32 − 1
+                    // used to be allocated (32 GiB of slots) and filled before any ceiling was checked.
+                    try self.inst.chargeObject(gcArrayNotional(f.storage, len));
                     const obj = try self.inst.arena.allocator().alloc(Value, len);
                     @memset(obj, init_v);
                     try self.pushU64(try self.inst.allocObject(instr.imm.gc_type, obj));
@@ -2935,6 +3031,7 @@ const Frame = struct {
                     const f = self.inst.module.arrayField(instr.imm.gc_type).?;
                     if (fieldIsV128(f.storage)) return error.UnsupportedInstruction;
                     const len = @as(u32, @bitCast(self.popI32()));
+                    try self.inst.chargeObject(gcArrayNotional(f.storage, len));
                     const obj = try self.inst.arena.allocator().alloc(Value, len);
                     @memset(obj, if (f.storage.unpacked().isRef()) null_ref else 0);
                     try self.pushU64(try self.inst.allocObject(instr.imm.gc_type, obj));
@@ -2944,6 +3041,7 @@ const Frame = struct {
                     const tn = instr.imm.gc_type_n;
                     const f = self.inst.module.arrayField(tn.type_index).?;
                     if (fieldIsV128(f.storage)) return error.UnsupportedInstruction;
+                    try self.inst.chargeObject(gcArrayNotional(f.storage, tn.n));
                     const obj = try self.inst.arena.allocator().alloc(Value, tn.n);
                     const base = std.math.sub(usize, self.vstack.items.len, tn.n) catch return error.StackUnderflow;
                     for (0..tn.n) |k| obj[k] = packField(f.storage, self.vstack.items[base + k]);
@@ -2990,6 +3088,7 @@ const Frame = struct {
                     // is size*width, which can overflow u64 on its own.
                     const span = std.math.mul(u64, size, width) catch return error.MemoryOutOfBounds;
                     const start = memRange(offset, span, seg.len) orelse return error.MemoryOutOfBounds;
+                    try self.inst.chargeObject(gcArrayNotional(f.storage, size));
                     const obj = try self.inst.arena.allocator().alloc(Value, @intCast(size));
                     for (obj, 0..) |*e, k| e.* = fieldFromBytes(seg[start + k * width ..][0..width]);
                     try self.pushU64(try self.inst.allocObject(gd.type_index, obj));
@@ -3002,6 +3101,7 @@ const Frame = struct {
                     const offset = @as(u64, @as(u32, @bitCast(self.popI32())));
                     // Both operands count ELEMENTS here, so no width scaling.
                     const start = memRange(offset, size, seg.len) orelse return error.TableOutOfBounds;
+                    try self.inst.chargeObject(gcArrayNotional(self.inst.module.arrayField(ge.type_index).?.storage, size));
                     const obj = try self.inst.arena.allocator().alloc(Value, @intCast(size));
                     @memcpy(obj, seg[start..][0..@intCast(size)]);
                     try self.pushU64(try self.inst.allocObject(ge.type_index, obj));
@@ -3421,11 +3521,15 @@ const Frame = struct {
                     // of GiB (the runtime twin of the instantiation-time cap).
                     const declared: u64 = tab.max orelse (if (tab.is64) std.math.maxInt(u64) else std.math.maxInt(u32));
                     // 🔒 The entry budget is SUMMED over the defining instance's tables (letter
-                    // C58), as at instantiation; a table the host made is checked alone.
-                    const over_budget = if (tab.budget) |b|
-                        (if (b.tableElemsWith(tab, new_len)) |total| total > b.max_table_elems else true)
-                    else
-                        new_len > self.inst.max_table_elems;
+                    // C58), as at instantiation; a table the host made is checked alone. And v43
+                    // (letter H47 step 1): the grow must ALSO fit `--max-memory`'s one byte budget,
+                    // the defining instance's memories plus 8 bytes per table entry.
+                    const over_budget = if (tab.budget) |b| over: {
+                        const elems = b.tableElemsWith(tab, new_len) orelse break :over true;
+                        const bytes = b.bytesWith(null, 0, tab, new_len) orelse break :over true;
+                        break :over elems > b.max_table_elems or bytes > b.max_memory_bytes;
+                    } else new_len > self.inst.max_table_elems or
+                        (std.math.mul(u64, new_len, Instance.table_entry_bytes) catch std.math.maxInt(u64)) > self.inst.max_memory_bytes;
                     if (new_len > declared or over_budget) {
                         try self.pushTableFail(tab.is64); // growth refused
                     } else {
@@ -4010,9 +4114,10 @@ const Frame = struct {
         // could just grow past the ceiling. 🔒 SUMMED over the defining instance's memories
         // (letter C58): checking this one memory alone let two memories each grow to nearly
         // the whole ceiling. A memory the host made has no defining instance: it is checked
-        // alone against the instance growing it, as before.
+        // alone against the instance growing it, as before. 🔒 v43 (letter H47 step 1): the
+        // defining instance's TABLES count in the same budget, 8 bytes per entry.
         if (m.budget) |b| {
-            const total = b.memoryBytesWith(m, nbytes) orelse return self.growFail(m.is64);
+            const total = b.bytesWith(m, nbytes, null, 0) orelse return self.growFail(m.is64);
             if (total > b.max_memory_bytes) return self.growFail(m.is64);
         } else if (nbytes > self.inst.max_memory_bytes) return self.growFail(m.is64);
         // Page-allocator owned, and the grown tail is demand-zero either way:
@@ -4977,6 +5082,10 @@ const ConstCtx = struct {
     /// allocates. The default here preserves the old behaviour for the
     /// offset-only contexts, which cannot allocate at all.
     max_gc_objects: usize = default_max_gc_objects,
+    /// The running notional GC bytes of the instance under construction, and their ceiling
+    /// (contract v43). Null in the offset-only contexts, which cannot allocate.
+    gc_bytes: ?*u64 = null,
+    max_gc_bytes: u64 = default_max_gc_bytes,
 };
 
 /// Evaluate a constant expression (§3.3.7, incl. the extended-const `i32`/`i64`
@@ -5073,6 +5182,9 @@ fn evalConstGc(ctx: ConstCtx, r: *Reader, stack: *[16]Value, sp: *usize) Error!v
     // the property that keeps a global's initializer usable by an importer.
     const owner_slot = ctx.store_slot orelse return error.UnsupportedInstruction;
     const cap = ctx.max_gc_objects;
+    // 🔒 Contract v43: the notional bytes are charged BEFORE each object's fields are allocated,
+    // against the same running total the instance keeps afterwards.
+    const used = ctx.gc_bytes orelse return error.UnsupportedInstruction;
     const alloc = struct {
         fn f(h: *std.ArrayList(Instance.HeapObject), g: std.mem.Allocator, slot: u32, ti: u32, fields: []Value, desc: Value, max: usize) Error!Value {
             const idx = h.items.len;
@@ -5111,6 +5223,7 @@ fn evalConstGc(ctx: ConstCtx, r: *Reader, stack: *[16]Value, sp: *usize) Error!v
                 desc = stack[sp.*];
                 if (desc == null_ref) return error.NullDescriptor;
             }
+            try chargeGc(heap.items.len, cap, used, ctx.max_gc_bytes, gcStructNotional(fs));
             const obj = try arena.alloc(Value, fs.len);
             if (!defaulted) {
                 const base = std.math.sub(usize, sp.*, fs.len) catch return error.StackUnderflow;
@@ -5128,6 +5241,7 @@ fn evalConstGc(ctx: ConstCtx, r: *Reader, stack: *[16]Value, sp: *usize) Error!v
                 const len = @as(u32, @bitCast(asI32(stack[sp.* - 1]))); // size on top
                 const init_v = packField(f.storage, stack[sp.* - 2]);
                 sp.* -= 2;
+                try chargeGc(heap.items.len, cap, used, ctx.max_gc_bytes, gcArrayNotional(f.storage, len));
                 const obj = try arena.alloc(Value, len);
                 @memset(obj, init_v);
                 try pushConst(stack, sp, try alloc(heap, gpa, owner_slot, ti, obj, null_ref, cap));
@@ -5135,6 +5249,7 @@ fn evalConstGc(ctx: ConstCtx, r: *Reader, stack: *[16]Value, sp: *usize) Error!v
                 if (sp.* < 1) return error.StackUnderflow;
                 const len = @as(u32, @bitCast(asI32(stack[sp.* - 1])));
                 sp.* -= 1;
+                try chargeGc(heap.items.len, cap, used, ctx.max_gc_bytes, gcArrayNotional(f.storage, len));
                 const obj = try arena.alloc(Value, len);
                 @memset(obj, if (f.storage.unpacked().isRef()) null_ref else 0);
                 try pushConst(stack, sp, try alloc(heap, gpa, owner_slot, ti, obj, null_ref, cap));
@@ -5145,6 +5260,7 @@ fn evalConstGc(ctx: ConstCtx, r: *Reader, stack: *[16]Value, sp: *usize) Error!v
             const n = try r.readVarU32();
             const f = module.arrayField(ti) orelse return error.UndefinedType;
             if (fieldIsV128(f.storage)) return error.UnsupportedInstruction;
+            try chargeGc(heap.items.len, cap, used, ctx.max_gc_bytes, gcArrayNotional(f.storage, n));
             const obj = try arena.alloc(Value, n);
             const base = std.math.sub(usize, sp.*, n) catch return error.StackUnderflow;
             for (0..n) |k| obj[k] = packField(f.storage, stack[base + k]);

@@ -1249,6 +1249,17 @@
 # the diff (no behavioural change) and not on a measurement. Measured in this directory with
 # `zig build size -Doptimize=small` (0.17's name for ReleaseSmall).
 
-wazmrt.exe  1042944
-wazmrt.lib  1079924
-wazmrt.dll  933376
+# 2026-12-01 — **the resource ceilings of contract v42 and v43** (letters C58, H47 steps 1–2; owner:
+# "yes", "proceed with H47 steps 1 and 2"). **exe +5,120, lib +6,072, dll +4,608**, in two parts,
+# each measured in this directory with `zig build size -Doptimize=small` on its own tree:
+#   - C58 (`addfd2f`, growth summed per defining instance: the `Budget` record and its sums):
+#     exe +1,536, lib +1,514, dll +1,536. ⚠️ `addfd2f` was pushed WITHOUT this gate run, so its CI
+#     size step was over by these bytes; this entry is the fix.
+#   - v43 (one byte budget for memories and tables, 8 per entry; `--max-gc-bytes` charged before
+#     every GC allocation, at eight run-time sites and three const-expression ones; the CLI flag and
+#     `wazmrt_config_set_max_gc_bytes`): exe +3,584, lib +4,558, dll +3,072.
+# The lib's 22-byte local gap (above) predates both; each ceiling is raised by the measured delta.
+
+wazmrt.exe  1048064
+wazmrt.lib  1085996
+wazmrt.dll  937984

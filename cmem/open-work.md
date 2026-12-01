@@ -411,6 +411,26 @@ Waiting).
   (`interop.md`, `interop-cli-flags.md`, `interop-security.md` §3.7, change log), ⏳ PENDING MIRROR.
   ⚠️ `zig build surface` says +0 −0 (patch): its checks do not see a ceiling. wasmrt called the same
   change MINOR with a Breaking Changes row (a run can refuse what 5.0.1 granted). The owner decides.
+- **C61 (wasmrt → wazmrt) — ANSWERED 2026-12-01, not committed:** wasmrt built H47 steps 1–2 (its 5.0.0,
+  unreleased). wazmrt AGREED its 256 MiB `--max-gc-bytes` default (2 GiB worst case in wazmrt's 8-byte slots) and
+  wrote contract **v43** (`interop.md`, `interop-cli-flags.md`: `--max-memory` one budget, `--max-table-elems`
+  kept, the new `--max-gc-bytes` row, §2.4a's twelfth name; `interop-security.md` §3.7; the change log). To keep
+  parts under 25 KB, entry 24 and the §2.2m annex moved verbatim between parts (no contract line lost: checked).
+  ✅ **wazmrt BUILT steps 1–2, 2026-12-01 (owner: "proceed with H47 steps 1 and 2"), not committed:**
+  - step 1: `Budget.bytesWith` (memories + 8 per entry) at `memory.grow`, `table.grow` (beside the entry
+    ceiling) and instantiation (the table that does not fit is refused: `TableLimitExceeded`);
+  - step 2: `chargeGc` before EVERY GC allocation (8 run-time sites, 3 const-expr), `gc_bytes` per instance,
+    `--max-gc-bytes` (CLI, the 12th guest-position name), `wazmrt_config_set_max_gc_bytes` (C ABI + header).
+  - closes the hardening gap found the same day: `array.new` / `array.new_default` allocated and filled a
+    guest-chosen length (up to 2^32 − 1 slots, 32 GiB) before any ceiling. A test asks for that length.
+  - tests: 5 new in `src/wat.zig` ("v43: …"); 6 mutants, one per guard, all caught. Gates: `test` 856/856,
+    `test-safe` / `test-shipped` 854/854, `test-security` 3/3, `capi-smoke features`, conformance 0 regressed.
+    CLI: 128K → table.grow 8192 refused, 8191 granted (= wasmrt); `--max-gc-bytes 1K` traps a 2,000-byte array.
+  - surface: +2 −0 since 5.0.1 → MINOR (re-baselined `tools/surface/current.txt`, its OWN commit).
+    Size: exe +5,120, lib +6,072, dll +4,608 since 4be6fc5, ceilings raised with the attribution.
+    ⚠️ C58's pushed `addfd2f` was over the size ceilings by 1,536 each (the gate was not run): its CI size
+    step most likely FAILED (not read: the log needs a sign-in). This change's ceilings fix it.
+  - contract v43's rows now say "wazmrt: built". Release: C58 + v43 together, MINOR (the owner's word).
 - **H47 — positions for wazmrt's answer (owner: accept unless a better option):** step 1 agreed:
   8 bytes per entry is wazmrt's real slot (`Value` = u64); `--max-memory` the one budget,
   `--max-table-elems` kept. ⚠️ The defaults (1 GiB; 2^27 entries = 1 GiB at 8 bytes) then share

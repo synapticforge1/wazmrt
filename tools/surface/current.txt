@@ -338,6 +338,7 @@ c void wazmrt_config_all_features(wazmrt_config_t*,bool enabled);
 c void wazmrt_config_delete(wazmrt_config_t*);
 c void wazmrt_config_set_max_call_depth(wazmrt_config_t*,uint32_t);
 c void wazmrt_config_set_max_exception_boxes(wazmrt_config_t*,uint64_t);
+c void wazmrt_config_set_max_gc_bytes(wazmrt_config_t*,uint64_t);
 c void wazmrt_config_set_max_gc_objects(wazmrt_config_t*,uint64_t);
 c void wazmrt_config_set_max_iterations(wazmrt_config_t*,uint64_t);
 c void wazmrt_config_set_max_memory_bytes(wazmrt_config_t*,uint64_t);
@@ -399,6 +400,7 @@ cli WASI FLAGS: --
 cli WASI FLAGS: --allow-symlink
 cli WASI FLAGS: --dir <host>[:<guest>]
 cli WASI FLAGS: --env KEY=VALUE
+cli WASI FLAGS: --max-gc-bytes <size>
 cli WASI FLAGS: --max-iterations <count>
 cli WASI FLAGS: --max-memory <size>
 cli WASI FLAGS: --max-table-elems <count>

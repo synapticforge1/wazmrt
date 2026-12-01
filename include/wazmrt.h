@@ -292,13 +292,19 @@ void wazmrt_config_all_features(wazmrt_config_t *, bool enabled);
  * guest actually asks for it — wazmrt's linear memory is lazily paged. Passing 0 leaves the
  * current value unchanged.
  *
- * All five are ENFORCED, and not only at instantiation: the interpreter re-checks the memory and
+ * All six are ENFORCED, and not only at instantiation: the interpreter re-checks the memory and
  * table budgets in `memory.grow` and `table.grow`, so a guest cannot climb past them at run
  * time. A value larger than this machine can represent is treated as "no limit" rather than
- * being truncated into a tighter cap than you asked for. */
+ * being truncated into a tighter cap than you asked for.
+ *
+ * Since 2026-12-01 (contract v43): the memory budget is ONE byte budget for an instance's memories
+ * AND tables, each table entry costing 8 bytes; the table-element ceiling still applies on its own.
+ * `max_gc_bytes` bounds GC objects by NOTIONAL bytes (an 8-byte header per object plus each
+ * field's declared width; default 256 MiB), checked before an object's fields are allocated. */
 void wazmrt_config_set_max_memory_bytes(wazmrt_config_t *, uint64_t);
 void wazmrt_config_set_max_table_elements(wazmrt_config_t *, uint64_t);
 void wazmrt_config_set_max_gc_objects(wazmrt_config_t *, uint64_t);
+void wazmrt_config_set_max_gc_bytes(wazmrt_config_t *, uint64_t);
 void wazmrt_config_set_max_exception_boxes(wazmrt_config_t *, uint64_t);
 
 /* Guest call depth before the engine reports "call stack exhausted". Default 512.
