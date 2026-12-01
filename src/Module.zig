@@ -359,6 +359,9 @@ const Decoder = struct {
     err_at: *?usize,
     /// What the refusal's message names (C50 stage B): the section, and a number where needed.
     note: *Diagnostic,
+    /// The function section's count, and whether a code section was read (C50 stage C).
+    defined_funcs: u32 = 0,
+    seen_code: bool = false,
     a: std.mem.Allocator,
     comp_types: []const CompType = &.{},
     supertypes: []const ?u32 = &.{},
@@ -479,6 +482,8 @@ fn refusalWords(dg: Diagnostic, err: anyerror, bytes: []const u8, buf: []u8) ![]
         error.FunctionBodyTooLarge => "function body size count exceeds limit of 7654321",
         error.TooManyElementItems => "number of elements is out of bounds",
         error.EffectiveTypeSizeTooLarge => "effective type size exceeds the limit of 1000000",
+        error.FunctionCodeMismatch => "function and code section have inconsistent lengths",
+        error.MissingCodeSection => "function section has non-zero count but code section is absent",
         else => @errorName(err),
     };
 }
@@ -649,6 +654,8 @@ fn decodeInner(gpa: std.mem.Allocator, r: *Reader, err_at: *?usize, note: *Diagn
     }
 
     note.section = null; // the checks below belong to no one section
+    // C50 stage C: functions declared and no code section — refused at the module's end, as wasmtime.
+    if (d.defined_funcs != 0 and !d.seen_code) return failAt(&d, r.offset(), error.MissingCodeSection);
     // 🔒 C50 item 2 (contract v44): the EFFECTIVE TYPE SIZE of the imports and exports — a function
     // or tag counts 2 + params + results, anything else 1, the module itself 1 — is refused at
     // `decode_limits.effective_type_size` or more (wasmtime's rule, as wasmrt 3.0.0 applies it).
@@ -1796,6 +1803,7 @@ fn decodeFunctionSection(d: *Decoder, r: *Reader) Error![]const u32 {
     const count = try r.readVecLen();
     // C50 item 2 (contract v44): refused before the list is allocated. (Imported functions count too.)
     if (d.func_space.items.len + count > decode_limits.functions) return error.TooManyFunctions;
+    d.defined_funcs = count;
     const list = try d.a.alloc(u32, count);
     for (list) |*i| {
         i.* = try r.readVarU32();
@@ -1913,13 +1921,19 @@ fn spaceAt(comptime T: type, space: std.ArrayList(T), index: u32) Error!T {
 }
 
 fn decodeLocals(a: std.mem.Allocator, r: *Reader, kinds: []const CompKind) Error![]const Local {
-    const n = try r.readVecLen();
-    const locals = try a.alloc(Local, n);
-    for (locals) |*l| {
-        l.count = try r.readVarU32();
-        l.type = try readValType(r, kinds);
+    // 🔒 C50 stage C, wasmtime's ORDER: the groups are read one by one, so a bad local TYPE is refused
+    // where it stands rather than the group count being weighed against the bytes left first. Still
+    // bounded: the list GROWS as groups are read (each costs ≥ 2 input bytes), never pre-allocated
+    // from the count, so a huge count with few bytes stops at the end of the entry.
+    const n = try r.readVarU32();
+    var locals: std.ArrayList(Local) = .empty;
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const count = try r.readVarU32();
+        const ty = try readValType(r, kinds);
+        try locals.append(a, .{ .count = count, .type = ty });
     }
-    return locals;
+    return locals.toOwnedSlice(a);
 }
 
 /// Copy a length-prefixed byte vector into arena-owned memory.
@@ -2026,7 +2040,12 @@ fn decodeDataSection(d: *Decoder, r: *Reader) Error![]const DataSegment {
 /// `payload_base` is the code section payload's absolute offset in the module,
 /// so each body can record where its bytes live in the original binary.
 fn decodeCodeSection(d: *Decoder, r: *Reader, payload_base: usize) Error![]const Code {
-    const count = try r.readVecLen();
+    // 🔒 C50 stage C, wasmtime's ORDER: the code count is compared with the function count as soon as
+    // it is read — before it is weighed against the bytes left (`readVecLen`'s guard, kept next).
+    const count = try r.readVarU32();
+    if (count != d.defined_funcs) return error.FunctionCodeMismatch;
+    if (count > r.remaining()) return error.UnexpectedEof;
+    d.seen_code = true;
     const list = try d.a.alloc(Code, count);
     for (list) |*c| {
         // Each entry is a byte-counted (locals ++ body) blob; decode within it
@@ -2215,12 +2234,15 @@ test "decodes and resolves type/import/function/export sections" {
         [_]u8{ 0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f } ++
         [_]u8{ 0x02, 0x0b, 0x01, 0x03, 'e', 'n', 'v', 0x03, 'a', 'd', 'd', 0x00, 0x00 } ++
         [_]u8{ 0x03, 0x02, 0x01, 0x00 } ++
-        [_]u8{ 0x07, 0x07, 0x01, 0x03, 'r', 'u', 'n', 0x00, 0x01 };
+        [_]u8{ 0x07, 0x07, 0x01, 0x03, 'r', 'u', 'n', 0x00, 0x01 } ++
+        // The defined function's body (no locals, `end`). Since C50 stage C a function section with
+        // no code section is refused at decode, as wasmtime does, so the fixture carries one.
+        [_]u8{ 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b };
 
     var m = try Module.decode(std.testing.allocator, &bytes);
     defer m.deinit();
 
-    try std.testing.expectEqual(@as(usize, 4), m.sections.len);
+    try std.testing.expectEqual(@as(usize, 5), m.sections.len);
     try std.testing.expectEqual(@as(usize, 1), m.comp_types.len);
     try std.testing.expectEqualSlices(types.ValType, &.{ .i32, .i32 }, m.comp_types[0].func.params);
     try std.testing.expectEqualSlices(types.ValType, &.{.i32}, m.comp_types[0].func.results);
@@ -2639,4 +2661,17 @@ test "C50 stage B: a decode refusal is worded as wasmtime words it, at its offse
         try std.testing.expectEqualStrings(c[2], diag.words(err, c[0], &buf));
         try std.testing.expectEqual(c[1], diag.offset);
     }
+}
+
+// 🔒 C50 stage C: a body's local groups are read ONE BY ONE, as wasmtime reads them, so a bad local
+// type behind a large group count is refused where it stands — not as "unexpected end-of-file" from
+// weighing the count against the bytes left. wasm-tools 1.263: "invalid value type" at offset 25.
+test "C50 stage C: a bad local type behind a large group count is refused where it stands" {
+    const bytes = types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++
+        [_]u8{ 0x01, 0x04, 0x01, 0x60, 0x00, 0x00 } ++ [_]u8{ 0x03, 0x02, 0x01, 0x00 } ++
+        // code: 255 local groups claimed; the first is 125 of type 0x01, which is no type
+        [_]u8{ 0x0a, 0x07, 0x01, 0x05, 0xff, 0x01, 0x7d, 0x01, 0x0b };
+    var diag: Diagnostic = .{};
+    try std.testing.expectError(error.BadValType, decodeDiag(std.testing.allocator, &bytes, &diag));
+    try std.testing.expectEqual(@as(usize, 25), diag.offset);
 }

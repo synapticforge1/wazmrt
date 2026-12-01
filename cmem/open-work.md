@@ -428,9 +428,25 @@ Waiting).
           wazmrt reaches the byte that fails; and `readVecLen`'s count-against-bytes guard (kept: it is the
           amplification guard) refuses a count before wasm-tools would run out reading its items.
         - Tests "C50 stage B: …" (`src/Module.zig`, `src/validate.zig`); three mutants caught.
-      - C. wasmrt's three ordering points: a body's error after the structure; `else` / `catch` / `delegate`
-        outside their block at decode (was validation: the `.wast` malformed / invalid split, conformance risk);
-        a constant expression ends at its first `end`.
+      - ✅ C. Order — DONE 2026-12-01, not committed. Driven by the differential, not by the letter's list alone:
+        - the code count is compared with the function count AT the code count (`FunctionCodeMismatch`), and
+          functions with no code section are refused at the module's END (`MissingCodeSection`) — both at
+          decode, as wasmtime; `binary.wast` calls them malformed. `validate`'s CountMismatch stays (hand-made
+          Modules). Two fixtures that had no code section gained one.
+        - a body's local GROUPS are read one by one into a growing list (bounded by the input), so a bad
+          local type is refused where it stands, not as end-of-file from weighing the group count first.
+        - `else` / `catch` / `catch_all` / `delegate` outside their block: wasm-tools reports them as
+          VALIDATION failures, so they STAY there (wasmrt chose decode; item 3 is about decode refusals),
+          now in wasmtime's words at its offset (just after the opcode): `FailureSite.controlWords`.
+        - a constant expression already ends at its first `end` (`skipConstExpr`); nothing to change.
+        - Tried and REMOVED, measured worse: reading an over-long code entry's locals before its EOF.
+        - Result (3,406 corrupted modules): module-level words 95%, offsets 89%, both 87%; body 70% / 77%;
+          verdicts 0 disagreements. Left: `readVecLen`'s count guard (kept), wasm-tools streaming past an
+          over-long code section ("trailing bytes"), wasmtime's 100-memory limit (not adopted, §3.7b),
+          and a body's TYPE errors that wasm-tools finds while decoding, before wazmrt's later decode
+          error — closing that needs validation interleaved with decoding (a redesign; the owner's call).
+        - Tests "C50 stage C: …" (`src/Module.zig`, `src/validate.zig`); three mutants caught. Conformance
+          288 files, 64,092 passed, 0 regressed.
       - Not a contract row (C50); a CLI and C ABI wording change → a Breaking Changes row (strings change).
     - Also mended: §3.7's table, which v42's paragraph had split (pushed in `addfd2f`).
 

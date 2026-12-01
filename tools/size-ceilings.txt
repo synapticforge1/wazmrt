@@ -1285,6 +1285,12 @@
 # `FailureSite.decodeWords`) — plus the diagnostic plumbing (`Diagnostic` with its section and note,
 # `decodeBodyAt`, the offset fixes in `Module.zig` / `Reader.zig`). The lib keeps measured − 22.
 
-wazmrt.exe  1061376
-wazmrt.lib  1104364
-wazmrt.dll  952320
+# 2026-12-01 — **letter C50 item 3, stage C** (owner: "proceed to Stage C"): wasmtime's decode ORDER.
+# **exe +1,024, lib +1,460, dll +1,536**, measured in this directory with `zig build size
+# -Doptimize=small`. What bought the bytes: the function/code count compared at the code count and
+# the missing code section refused at decode (two errors and their words), the local groups read one
+# by one into a growing list, and `FailureSite.controlWords` with its offset. The lib keeps measured − 22.
+
+wazmrt.exe  1062400
+wazmrt.lib  1105824
+wazmrt.dll  953856

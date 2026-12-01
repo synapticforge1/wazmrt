@@ -9,6 +9,7 @@ names its commits and the file that now holds the substance; the full text as it
 
 | date | what landed | commits | substance now in |
 | --- | --- | --- | --- |
+| 2026-12-01 | **C50 item 3, stages A–B**: refusals at wasmtime's offset, in its words | `040117b` `d8df582` | `open-work.md` § C50 |
 | 2026-12-01 | **C58, H47 1–2, C50 1–2, the fence** (unreleased) | `addfd2f` `bf0b28e` `bdd22c4` `c7fdd2e` | `interop*.md` v42–v45, `security-model.md` |
 | 2026-12-01 | **Letters H44, H46, C55; C51 mirrored** | `4be6fc5` | `working-rules.md`, `testing.md` |
 | 2026-11-19 | **Memory guide steps 1–3 (H38); H41, H42, H43** | `59019ce` `66a348f` | `STATE.md`, `INDEX.md`, `working-rules.md` |

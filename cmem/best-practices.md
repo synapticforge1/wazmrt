@@ -1882,6 +1882,17 @@ unchecked, not empty.** And before a stale clone is deleted, look up each of its
 stash versions in the main history by blob hash. Here 18 stash versions existed nowhere else. —
 2026-11-27, `cmem/local/environment.md` (machine facts)
 
+### 🎓 A differential's PARSER is part of the measurement — open its first disagreements by hand
+
+C50 stage B's probe ran 3,406 corrupted modules through wazmrt and wasm-tools and reported 153 VERDICT
+disagreements. Rebuilding one showed wazmrt refusing it after all: the probe's pattern for a validation
+failure required an offset, and a constant-expression failure prints none, so it read as "OK". After
+the fix: 0 of 3,406. 🔒 **Before believing a differential's headline, reproduce two or three of its
+rows by hand — the harness reads the tools' text, and a pattern is code that can be wrong.** And
+**measure every rule against the oracle, then keep or remove it**: an "end-of-data names the section's
+end" offset rule, written from one example, LOWERED agreement (65% → 59%) and was taken out. —
+2026-12-01, `cmem/probes/c50-words.ts`, `open-work.md` § C50
+
 ---
 
 ## 7. ★ The workspace's convergent rules — ADOPTED 2026-10-23 (letter H6)

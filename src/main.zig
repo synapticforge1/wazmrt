@@ -1750,7 +1750,7 @@ fn printInvalidity(out: *Io.Writer, e: anyerror) !void {
     }
     // A body that did not decode is a DECODE refusal: wasmtime's words (C50 item 3, stage B).
     var wbuf: [64]u8 = undefined;
-    if (site.decodeWords(e, &wbuf)) |w| {
+    if (site.decodeWords(e, &wbuf) orelse site.controlWords(e)) |w| {
         try out.print(": {s}\n", .{w});
         return;
     }

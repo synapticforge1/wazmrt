@@ -861,8 +861,9 @@ fn diagnose(err: anyerror, site: root.FailureSite) ?*Error {
         // A body that did not decode is a DECODE refusal, worded as one (C50 item 3, stage B).
         var wbuf: [64]u8 = undefined;
         if (site.decodeWords(err, &wbuf)) |w| return errorf("decode failed at offset {d}: {s}", .{ off, w });
+        const reason = site.controlWords(err) orelse @errorName(err); // C50 stage C: wasmtime's words
         if (site.func_index) |fi| {
-            return errorf("Invalid input WebAssembly code at offset {d} (function {d}): {s}", .{ off, fi, @errorName(err) });
+            return errorf("Invalid input WebAssembly code at offset {d} (function {d}): {s}", .{ off, fi, reason });
         }
         return errorf("Invalid input WebAssembly code at offset {d}: {s}", .{ off, @errorName(err) });
     }

@@ -166,6 +166,24 @@ pub const FailureSite = struct {
     disabled_proposal: ?features.Feature = null,
     /// A function BODY that did not decode (C50 stage B): the byte at the refusal, for its words.
     decode_byte: ?u8 = null,
+    /// A control instruction outside its block (C50 stage C): its opcode byte, for its words.
+    control_op: ?u8 = null,
+
+    /// wasmtime's words for `else` / `catch` / `catch_all` / `delegate` outside their block — a
+    /// VALIDATION failure, as wasm-tools 1.263 reports it ("func N failed to validate"); null otherwise.
+    pub fn controlWords(self: FailureSite, e: anyerror) ?[]const u8 {
+        const op = self.control_op orelse return null;
+        return switch (e) {
+            error.MismatchedElse => "`else` found outside `If` block",
+            error.MismatchedCatch => switch (op) {
+                0x07 => "`catch` found outside `LegacyTry` block",
+                0x19 => "`catch_all` found outside `LegacyTry` block",
+                0x18 => "`delegate` found outside `LegacyTry` block",
+                else => null,
+            },
+            else => null,
+        };
+    }
 
     /// wasmtime's words for a function body that did not decode (C50 item 3, stage B), read from
     /// `wasm-tools validate` 1.263 on the same bytes; null for any other failure.
@@ -450,6 +468,15 @@ pub fn validateWith(gpa: std.mem.Allocator, module: *const Module, era: features
                 site.offset = std.math.cast(u32, code.body_offset + p) orelse std.math.maxInt(u32);
                 site.decode_byte = if (p < code.body.len) code.body[p] else null;
             } else site.offset = offsetOfPc(arena.allocator(), code, pc_hint);
+            // C50 stage C: `else` / `catch` / `catch_all` / `delegate` outside their block — the opcode
+            // byte, for wasmtime's words, and the offset just AFTER it, where wasm-tools names these.
+            if ((e == error.MismatchedElse or e == error.MismatchedCatch) and site.offset != null) {
+                const in_body = @as(usize, site.offset.?) -% code.body_offset;
+                if (in_body < code.body.len) {
+                    site.control_op = code.body[in_body];
+                    site.offset = site.offset.? + 1;
+                }
+            }
             return e;
         };
         _ = arena.reset(.retain_capacity);
@@ -2565,14 +2592,18 @@ test "rejects a result type mismatch (returns f32 for i32)" {
 }
 
 test "rejects function/code count mismatch" {
-    // function section declares 1 func, but no code section
-    const bytes =
-        types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++
+    // 🔒 C50 stage C: both are refused at DECODE now, as wasmtime refuses them (and `binary.wast`
+    // calls them malformed); `validate`'s own CountMismatch still guards a Module built by hand.
+    const head = types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++
         [_]u8{ 0x01, 0x04, 0x01, 0x60, 0x00, 0x00 } ++
-        [_]u8{ 0x03, 0x02, 0x01, 0x00 };
-    var m = try Module.decode(std.testing.allocator, &bytes);
-    defer m.deinit();
-    try std.testing.expectError(error.CountMismatch, validate(std.testing.allocator, &m));
+        [_]u8{ 0x03, 0x02, 0x01, 0x00 }; // one function declared
+    // ...and no code section: refused at the module's end.
+    try std.testing.expectError(error.MissingCodeSection, Module.decode(std.testing.allocator, &head));
+    // ...and a code section of TWO bodies: refused at the code count (offset 20), before its bodies.
+    const two = head ++ [_]u8{ 0x0a, 0x07, 0x02, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b };
+    var diag: Module.Diagnostic = .{};
+    try std.testing.expectError(error.FunctionCodeMismatch, Module.decodeDiag(std.testing.allocator, &two, &diag));
+    try std.testing.expectEqual(@as(usize, 20), diag.offset);
 }
 
 test "resource caps: a huge locals run and deep nesting are refused, not expanded" {
@@ -2916,4 +2947,38 @@ test "C50 stage B: a body that does not decode names its byte, in wasmtime's wor
     try std.testing.expectEqual(@as(?u32, 23), s.offset);
     var buf: [64]u8 = undefined;
     try std.testing.expectEqualStrings("illegal opcode: 0xff", s.decodeWords(error.IllegalOpcode, &buf).?);
+}
+
+// C50 stage C: the missing code section is refused at the module's END, as wasm-tools 1.263 names it.
+test "C50 stage C: a missing code section is refused at the module's end" {
+    const bytes = types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++
+        [_]u8{ 0x01, 0x04, 0x01, 0x60, 0x00, 0x00 } ++ [_]u8{ 0x03, 0x02, 0x01, 0x00 };
+    var diag: Module.Diagnostic = .{};
+    try std.testing.expectError(error.MissingCodeSection, Module.decodeDiag(std.testing.allocator, &bytes, &diag));
+    try std.testing.expectEqual(@as(usize, bytes.len), diag.offset); // 18
+}
+
+// 🔒 C50 stage C: `else` / `catch` / `catch_all` / `delegate` outside their block stay VALIDATION
+// failures (as wasm-tools 1.263 reports them: "func 0 failed to validate"), worded as wasmtime words
+// them, at the offset just after the opcode. Each expectation was read from wasm-tools on these bytes.
+test "C50 stage C: control instructions outside their block, in wasmtime's words" {
+    const head = types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++
+        [_]u8{ 0x01, 0x04, 0x01, 0x60, 0x00, 0x00 } ++ [_]u8{ 0x03, 0x02, 0x01, 0x00 };
+    const cases = [_]struct { []const u8, anyerror, u32, []const u8 }{
+        .{ &.{ 0x02, 0x40, 0x05, 0x0b, 0x0b }, error.MismatchedElse, 26, "`else` found outside `If` block" },
+        .{ &.{ 0x05, 0x0b, 0x0b }, error.MismatchedElse, 24, "`else` found outside `If` block" },
+        .{ &.{ 0x02, 0x40, 0x07, 0x00, 0x0b, 0x0b }, error.MismatchedCatch, 26, "`catch` found outside `LegacyTry` block" },
+        .{ &.{ 0x02, 0x40, 0x19, 0x0b, 0x0b }, error.MismatchedCatch, 26, "`catch_all` found outside `LegacyTry` block" },
+        .{ &.{ 0x02, 0x40, 0x18, 0x00, 0x0b }, error.MismatchedCatch, 26, "`delegate` found outside `LegacyTry` block" },
+    };
+    inline for (cases) |c| {
+        const entry = [_]u8{0x00} ++ c[0].*; // no locals, then the instructions
+        const bytes = head ++ [_]u8{ 0x0a, entry.len + 2, 0x01, entry.len } ++ entry;
+        var m = try Module.decode(std.testing.allocator, &bytes);
+        defer m.deinit();
+        try std.testing.expectError(c[1], validate(std.testing.allocator, &m));
+        const s = lastFailureSite();
+        try std.testing.expectEqual(@as(?u32, c[2]), s.offset);
+        try std.testing.expectEqualStrings(c[3], s.controlWords(c[1]).?);
+    }
 }

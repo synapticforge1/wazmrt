@@ -491,4 +491,9 @@ pub const DecodeError = error{
     /// Imports plus exports past `decode_limits.effective_type_size` (a function or tag counts 2 +
     /// params + results, anything else 1, the module itself 1).
     EffectiveTypeSizeTooLarge,
+    /// The code section's count differs from the function section's (C50 stage C: refused at decode, at
+    /// the code count, as wasmtime does — it was found at validation, after the bytes ran out).
+    FunctionCodeMismatch,
+    /// A function section with entries and no code section (C50 stage C; at the module's end).
+    MissingCodeSection,
 };
