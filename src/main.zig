@@ -314,7 +314,8 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
     // binary, for a `.wat`), as wasmrt's `decode failed at offset N: …` does.
     var diag: wazmrt.Module.Diagnostic = .{};
     var module = wazmrt.Module.decodeDiag(arena, bytes, &diag) catch |e| {
-        try out.print("error: cannot decode '{s}': decode failed at offset {d}: {s}\n", .{ path, diag.offset, @errorName(e) });
+        var wbuf: [160]u8 = undefined; // C50 stage B: wasmtime's words for the refusal
+        try out.print("error: cannot decode '{s}': decode failed at offset {d}: {s}\n", .{ path, diag.offset, diag.words(e, bytes, &wbuf) });
         return exit_failure;
     };
     defer module.deinit();
@@ -1746,6 +1747,12 @@ fn printInvalidity(out: *Io.Writer, e: anyerror) !void {
             try out.print(": type mismatch: expected {s}, found {s}\n", .{ exp.?, got.? });
             return;
         }
+    }
+    // A body that did not decode is a DECODE refusal: wasmtime's words (C50 item 3, stage B).
+    var wbuf: [64]u8 = undefined;
+    if (site.decodeWords(e, &wbuf)) |w| {
+        try out.print(": {s}\n", .{w});
+        return;
     }
     try out.print(": {s}\n", .{@errorName(e)});
 }

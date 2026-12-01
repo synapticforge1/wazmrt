@@ -800,7 +800,8 @@ export fn wazmrt_module_new(
     // C50 item 3, stage A: wasmrt's form, with the absolute byte the refusal happened at.
     var diag: Module.Diagnostic = .{};
     var m = Module.decodeDiag(alloc, src, &diag) catch |err| {
-        return errorf("decode failed at offset {d}: {s}", .{ diag.offset, @errorName(err) });
+        var wbuf: [160]u8 = undefined; // C50 stage B: wasmtime's words for the refusal
+        return errorf("decode failed at offset {d}: {s}", .{ diag.offset, diag.words(err, src, &wbuf) });
     };
     errdefer m.deinit();
 
@@ -857,6 +858,9 @@ fn diagnose(err: anyerror, site: root.FailureSite) ?*Error {
         }
     }
     if (site.offset) |off| {
+        // A body that did not decode is a DECODE refusal, worded as one (C50 item 3, stage B).
+        var wbuf: [64]u8 = undefined;
+        if (site.decodeWords(err, &wbuf)) |w| return errorf("decode failed at offset {d}: {s}", .{ off, w });
         if (site.func_index) |fi| {
             return errorf("Invalid input WebAssembly code at offset {d} (function {d}): {s}", .{ off, fi, @errorName(err) });
         }

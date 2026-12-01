@@ -99,7 +99,10 @@ pub fn readVarU32(self: *Reader) types.DecodeError!u32 {
         const byte = try self.nextByte();
         if (shift == 28) {
             // 5th byte: only 4 value bits fit, and there must be no 6th byte.
-            if (byte >> 4 != 0) return error.LebOverflow;
+            if (byte >> 4 != 0) {
+                self.mark = self.pos - 1; // C50 stage B: wasm-tools names the 5th byte, the one at fault
+                return error.LebOverflow;
+            }
             return result | (@as(u32, byte) << 28);
         }
         result |= @as(u32, byte & 0x7f) << shift;

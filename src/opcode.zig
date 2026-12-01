@@ -1241,7 +1241,25 @@ pub fn decodeBodyTracked(
     body: []const u8,
     offsets: ?*std.ArrayList(u32),
 ) (DecodeError || std.mem.Allocator.Error)![]const Instr {
+    return decodeBodyImpl(a, body, offsets, null);
+}
+
+/// `decodeBody`, and on a refusal `err_at` = where in the BODY it happened (the start of the item
+/// that failed). The caller adds the body's module offset (C50 item 3, stage B).
+pub fn decodeBodyAt(a: std.mem.Allocator, body: []const u8, err_at: *usize) (DecodeError || std.mem.Allocator.Error)![]const Instr {
+    return decodeBodyImpl(a, body, null, err_at);
+}
+
+fn decodeBodyImpl(
+    a: std.mem.Allocator,
+    body: []const u8,
+    offsets: ?*std.ArrayList(u32),
+    err_at: ?*usize,
+) (DecodeError || std.mem.Allocator.Error)![]const Instr {
     var r = Reader.init(body);
+    errdefer if (err_at) |p| {
+        p.* = r.errOffset();
+    };
     var list: std.ArrayList(Instr) = .empty;
     errdefer list.deinit(a);
 

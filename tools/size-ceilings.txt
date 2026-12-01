@@ -1278,6 +1278,13 @@
 # ceiling after the `atomic.fence` change and 2,698 over now, so its step is not a clean delta (the
 # cache-path dependence above); its ceiling keeps the convention, measured − 22: +2,676.
 
-wazmrt.exe  1053184
-wazmrt.lib  1091898
-wazmrt.dll  943104
+# 2026-12-01 — **letter C50 item 3, stage B** (owner: "proceed with stage B"): decode refusals in
+# wasmtime's words at its offsets. **exe +8,192, lib +12,466, dll +9,216**, measured in this
+# directory with `zig build size -Doptimize=small`. What bought the bytes: the WORDS — about fifty
+# message strings and their formatting (`Module.refusalWords`, `malformedFlagWords`,
+# `FailureSite.decodeWords`) — plus the diagnostic plumbing (`Diagnostic` with its section and note,
+# `decodeBodyAt`, the offset fixes in `Module.zig` / `Reader.zig`). The lib keeps measured − 22.
+
+wazmrt.exe  1061376
+wazmrt.lib  1104364
+wazmrt.dll  952320

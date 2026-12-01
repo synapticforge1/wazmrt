@@ -357,6 +357,8 @@ pub const decode_limits = struct {
 const Decoder = struct {
     /// Where the innermost reader that refused stood (`Diagnostic`); set by an `errdefer` at each level.
     err_at: *?usize,
+    /// What the refusal's message names (C50 stage B): the section, and a number where needed.
+    note: *Diagnostic,
     a: std.mem.Allocator,
     comp_types: []const CompType = &.{},
     supertypes: []const ?u32 = &.{},
@@ -389,7 +391,128 @@ const Decoder = struct {
 /// module of the reader that refused, the innermost one when readers nest (a code entry inside the
 /// code section). A refusal after the last section (the data count, the effective type size) is at
 /// the module's end. The error itself is unchanged; this travels beside it.
-pub const Diagnostic = struct { offset: usize = 0 };
+pub const Diagnostic = struct {
+    offset: usize = 0,
+    /// The section the refusal is in (null: the header, or after the last section).
+    section: ?types.SectionId = null,
+    /// What the message names, when the bytes at `offset` cannot say (C50 stage B), and its number.
+    what: What = .none,
+    value: u64 = 0,
+
+    /// wasmtime's words for refusal `err` of module `bytes`, written into `buf` (C50 item 3, stage B).
+    /// Each wording was read from `wasm-tools validate` 1.263 on the same bytes; a refusal with no
+    /// wording of its own falls back to its error name.
+    pub fn words(self: Diagnostic, err: anyerror, bytes: []const u8, buf: []u8) []const u8 {
+        return refusalWords(self, err, bytes, buf) catch @errorName(err);
+    }
+};
+
+/// What a refusal's message names when the bytes at its offset cannot say (`Diagnostic.what`).
+pub const What = enum { none, section_id, type_index, not_func_type, export_func, export_table, export_memory, export_global, export_tag };
+
+fn refusalWords(dg: Diagnostic, err: anyerror, bytes: []const u8, buf: []u8) ![]const u8 {
+    const at: ?u8 = if (dg.offset < bytes.len) bytes[dg.offset] else null;
+    const p = std.fmt.bufPrint;
+    return switch (err) {
+        error.UnexpectedEof => "unexpected end-of-file",
+        error.InvalidUtf8 => "malformed UTF-8 encoding",
+        error.SectionOrder => "section out of order",
+        error.BadMagic => "magic header not detected: bad magic number",
+        error.UnsupportedVersion => blk: {
+            if (dg.offset + 4 > bytes.len) break :blk "unknown binary version";
+            const v = std.mem.readInt(u32, bytes[dg.offset..][0..4], .little);
+            var hex: [12]u8 = undefined;
+            break :blk try p(buf, "unknown binary version: {s:>10}", .{try p(&hex, "0x{x}", .{v})});
+        },
+        error.InvalidSectionId => if (dg.what == .section_id)
+            try p(buf, "malformed section id: {d}", .{dg.value})
+        else
+            "malformed section id",
+        error.SectionSizeMismatch => if (dg.section) |s| switch (s) {
+            .start => "unexpected content in the start section",
+            .data_count => "unexpected content in the data count section",
+            else => "section size mismatch: unexpected data at the end of the section",
+        } else "section size mismatch: unexpected data at the end of the section",
+        error.LebOverflow => if (at != null and at.? & 0x80 != 0)
+            "invalid var_u32: integer representation too long"
+        else
+            "invalid var_u32: integer too large",
+        // "malformed reference type" where ONLY a reference type may stand — a table's element type
+        // (the table section, or a table import: kind 0x01 just before) and an element segment's type.
+        error.BadValType => if (at == 0x63 or at == 0x64 or dg.section == .table or dg.section == .element or
+            (dg.section == .import and dg.offset >= 1 and dg.offset - 1 < bytes.len and bytes[dg.offset - 1] == 0x01))
+            "malformed reference type"
+        else
+            "invalid value type",
+        error.BadType => if (dg.what == .not_func_type)
+            try p(buf, "type index {d} is not a function type", .{dg.value})
+        else
+            try p(buf, "invalid leading byte (0x{x}) for type", .{at orelse 0}),
+        error.UnknownExternKind => try p(buf, "invalid leading byte (0x{x}) for external kind", .{at orelse 0}),
+        error.IndexOutOfRange => switch (dg.what) {
+            .type_index => try p(buf, "unknown type {d}: type index out of bounds", .{dg.value}),
+            .export_func => try p(buf, "unknown function {d}: exported function index out of bounds", .{dg.value}),
+            .export_table => try p(buf, "unknown table {d}: exported table index out of bounds", .{dg.value}),
+            .export_memory => try p(buf, "unknown memory {d}: exported memory index out of bounds", .{dg.value}),
+            .export_global => try p(buf, "unknown global {d}: exported global index out of bounds", .{dg.value}),
+            .export_tag => try p(buf, "unknown tag {d}: exported tag index out of bounds", .{dg.value}),
+            else => "index out of bounds",
+        },
+        error.MalformedFlag => malformedFlagWords(dg, bytes),
+        error.UnsupportedOpcode => if (dg.section == .data) "invalid flags byte in data segment" else @errorName(err),
+        error.TooManyTypes => "types count exceeds limit of 1000000",
+        error.TooManyFunctions => "functions count exceeds limit of 1000000",
+        error.TooManyImports => "imports count exceeds limit of 1000000",
+        error.TooManyExports => "exports count exceeds limit of 1000000",
+        error.TooManyGlobals => "globals count exceeds limit of 1000000",
+        error.TooManyTags => "tags count exceeds limit of 1000000",
+        error.TooManyTables => "tables count exceeds limit of 100000",
+        error.TooManyElementSegments => "element segments count exceeds limit of 100000",
+        error.TooManyDataSegments => if (dg.section == .data_count)
+            "data count section specifies too many data segments"
+        else
+            "data segments count exceeds limit of 100000",
+        error.TooManyParams => "function params size is out of bounds",
+        error.TooManyResults => "function returns size is out of bounds",
+        error.TooManyStructFields => "struct fields size is out of bounds",
+        error.TooManyCatches => "catches size is out of bounds",
+        error.FunctionBodyTooLarge => "function body size count exceeds limit of 7654321",
+        error.TooManyElementItems => "number of elements is out of bounds",
+        error.EffectiveTypeSizeTooLarge => "effective type size exceeds the limit of 1000000",
+        else => @errorName(err),
+    };
+}
+
+/// `MalformedFlag` names the flag by where it is: the section, and in the import section the kind
+/// byte that precedes it (a memory's limits follow its kind; a table's and a global's follow one
+/// more byte).
+fn malformedFlagWords(dg: Diagnostic, bytes: []const u8) []const u8 {
+    const before = struct {
+        fn f(b: []const u8, off: usize, n: usize) ?u8 {
+            return if (off >= n and off - n < b.len) b[off - n] else null;
+        }
+    }.f;
+    const s = dg.section orelse return "MalformedFlag";
+    return switch (s) {
+        .memory => "invalid memory limits flags",
+        .table => "invalid table resizable limits flags",
+        .global => "malformed global flags",
+        .type => "malformed mutability byte for field type",
+        .tag => "invalid tag attributes",
+        .element => "invalid flags byte in element segment",
+        .import => if (before(bytes, dg.offset, 1) == 0x02)
+            "invalid memory limits flags"
+        else if (before(bytes, dg.offset, 2) == 0x01)
+            "invalid table resizable limits flags"
+        else if (before(bytes, dg.offset, 2) == 0x03)
+            "malformed global flags"
+        else if (before(bytes, dg.offset, 1) == 0x04)
+            "invalid tag attributes"
+        else
+            "MalformedFlag",
+        else => "MalformedFlag",
+    };
+}
 
 /// Decode a WebAssembly binary. Caller owns the result; release with `deinit`.
 /// `bytes` may be freed afterward — the module copies out everything it keeps.
@@ -401,13 +524,17 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Module {
 pub fn decodeDiag(gpa: std.mem.Allocator, bytes: []const u8, diag: ?*Diagnostic) Error!Module {
     var r = Reader.init(bytes);
     var err_at: ?usize = null;
-    return decodeInner(gpa, &r, &err_at) catch |e| {
-        if (diag) |dg| dg.offset = err_at orelse r.errOffset();
+    var note: Diagnostic = .{};
+    return decodeInner(gpa, &r, &err_at, &note) catch |e| {
+        if (diag) |dg| {
+            dg.* = note;
+            dg.offset = err_at orelse r.errOffset();
+        }
         return e;
     };
 }
 
-fn decodeInner(gpa: std.mem.Allocator, r: *Reader, err_at: *?usize) Error!Module {
+fn decodeInner(gpa: std.mem.Allocator, r: *Reader, err_at: *?usize, note: *Diagnostic) Error!Module {
     var arena = std.heap.ArenaAllocator.init(gpa);
     errdefer arena.deinit();
     const a = arena.allocator();
@@ -416,7 +543,7 @@ fn decodeInner(gpa: std.mem.Allocator, r: *Reader, err_at: *?usize) Error!Module
     const version = try r.readU32Le();
     if (version != types.supported_version) return error.UnsupportedVersion;
 
-    var d: Decoder = .{ .a = a, .err_at = err_at };
+    var d: Decoder = .{ .a = a, .err_at = err_at, .note = note };
     var sections: std.ArrayList(Section) = .empty;
     var functions: []const u32 = &.{};
     var tags: []const u32 = &.{};
@@ -434,10 +561,22 @@ fn decodeInner(gpa: std.mem.Allocator, r: *Reader, err_at: *?usize) Error!Module
     var last_rank: u8 = 0;
 
     while (!r.atEnd()) {
+        note.section = null; // C50 stage B: a refusal in a section header belongs to no section
         const raw_id = try r.readByte();
-        if (raw_id > types.SectionId.max) return error.InvalidSectionId;
+        // C50 stage B, wasm-tools' two forms: an id byte with its high bit set is refused AT the id
+        // ("malformed section id"); any other unknown id only after its size is read, at the
+        // payload's offset ("malformed section id: N").
+        if (raw_id >= 0x80) return error.InvalidSectionId;
+        const size_ahead = try r.readVarU32();
+        if (raw_id > types.SectionId.max) {
+            err_at.* = r.offset();
+            note.what = .section_id;
+            note.value = raw_id;
+            return error.InvalidSectionId;
+        }
         const id: types.SectionId = @enumFromInt(raw_id);
-        const size = try r.readVarU32();
+        note.section = id;
+        const size = size_ahead;
         const offset = r.pos;
         const payload = try r.readBytes(size);
         try sections.append(a, .{ .id = id, .offset = offset, .size = size });
@@ -469,7 +608,7 @@ fn decodeInner(gpa: std.mem.Allocator, r: *Reader, err_at: *?usize) Error!Module
                 // A custom section's id is a *name* (§5.2.4), so it is UTF-8 too.
                 // It does not go through `readName` (nothing is copied out), so
                 // the check has to be repeated here.
-                if (!std.unicode.utf8ValidateSlice(cname)) return error.InvalidUtf8;
+                if (!std.unicode.utf8ValidateSlice(cname)) return badUtf8(&sub);
                 // Keep the "name" section's function-name subsection (§7.4.2) so
                 // traps can report a symbol instead of a bare index. We copy the
                 // bytes and scan them lazily — a module that never traps pays
@@ -503,9 +642,13 @@ fn decodeInner(gpa: std.mem.Allocator, r: *Reader, err_at: *?usize) Error!Module
         // module in `binary.wast` (a vec declaring 1 entry followed by 2, a data
         // segment declaring 5 bytes followed by 6). A custom section is exempt:
         // everything after its name is opaque by definition.
-        if (id != .custom and !sub.atEnd()) return error.SectionSizeMismatch;
+        if (id != .custom and !sub.atEnd()) {
+            err_at.* = sub.offset(); // C50 stage B: the first unexpected byte, as wasm-tools names it
+            return error.SectionSizeMismatch;
+        }
     }
 
+    note.section = null; // the checks below belong to no one section
     // 🔒 C50 item 2 (contract v44): the EFFECTIVE TYPE SIZE of the imports and exports — a function
     // or tag counts 2 + params + results, anything else 1, the module itself 1 — is refused at
     // `decode_limits.effective_type_size` or more (wasmtime's rule, as wasmrt 3.0.0 applies it).
@@ -1038,10 +1181,24 @@ fn readValTypes(a: std.mem.Allocator, r: *Reader, kinds: []const CompKind) Error
 ///
 /// Every name in the format flows through here, so this is the one place the
 /// check belongs.
+/// Refuse with `err`, naming the position just AFTER the item `r` read — where wasm-tools names a
+/// bad struct-field mutability byte and a bad element-segment flags value (C50 stage B, measured).
+fn refuseAfter(r: *Reader, err: Error) Error {
+    r.mark = r.pos;
+    return err;
+}
+
+/// A name that is not UTF-8, just read by `r`: refused at its LAST byte, as wasm-tools names it
+/// (C50 stage B; measured on names of 3 to 15 bytes). An empty name is valid UTF-8, never here.
+fn badUtf8(r: *Reader) Error {
+    r.mark = r.pos - 1;
+    return error.InvalidUtf8;
+}
+
 fn readName(a: std.mem.Allocator, r: *Reader) Error![]const u8 {
     const n = try r.readVarU32();
     const src = try r.readBytes(n);
-    if (!std.unicode.utf8ValidateSlice(src)) return error.InvalidUtf8;
+    if (!std.unicode.utf8ValidateSlice(src)) return badUtf8(r);
     const dst = try a.alloc(u8, n);
     @memcpy(dst, src);
     return dst;
@@ -1098,7 +1255,7 @@ fn readGlobalType(r: *Reader, kinds: []const CompKind) Error!GlobalType {
 fn readFieldType(r: *Reader, kinds: []const CompKind) Error!FieldType {
     const st = try readStorageType(r, kinds);
     const mut = try r.readByte();
-    if (mut > 0x01) return error.MalformedFlag;
+    if (mut > 0x01) return refuseAfter(r, error.MalformedFlag);
     return .{ .storage = st, .mutable = mut != 0 };
 }
 
@@ -1166,8 +1323,15 @@ fn skipConstExpr(r: *Reader) Error!void {
 /// `(ref $t)` inside a field can collapse to the right family even when `$t`
 /// forward-references a later type in the same group.
 fn decodeTypeSection(d: *Decoder, r: *Reader) Error!void {
-    var scan = r.*; // Reader is a value cursor — copy for the pre-scan pass.
-    d.type_kinds = try prescanTypeKinds(d.a, &scan);
+    // The pre-scan reads with a COPY of the reader, so it records its own position on a refusal
+    // (C50 stage B): an error found here is at the pre-scan's item, not the section's start.
+    d.type_kinds = blk: {
+        var scan = r.*; // Reader is a value cursor — copy for the pre-scan pass.
+        errdefer if (d.err_at.* == null) {
+            d.err_at.* = scan.errOffset();
+        };
+        break :blk try prescanTypeKinds(d.a, &scan);
+    };
 
     var t: TypeLists = .{};
     // Rec-group extent per type index. Flattening the groups away lost the one
@@ -1532,9 +1696,23 @@ fn skipValTypeVec(r: *Reader, max: usize, too_many: Error) Error!void {
 /// VALID module into `BadType`. `readHeapTypeRefEx` had the arm from the start;
 /// this shadow of it did not, which is the producer/consumer pair again — a
 /// skipper and a reader that must agree byte for byte and share no code.
+/// A one-byte value type `readValType` accepts: i32 … v128, and the reference shorthands. The test
+/// "isShorthandValType agrees with readValType" holds the two together over all 256 bytes.
+fn isShorthandValType(b: u8) bool {
+    return switch (b) {
+        0x69...0x74, 0x7b...0x7f => true,
+        else => false,
+    };
+}
+
 fn skipValType(r: *Reader) Error!void {
     const b = try r.readByte();
-    if (b != 0x63 and b != 0x64) return; // not `(ref null? ht)` — a numeric/shorthand type
+    if (b != 0x63 and b != 0x64) {
+        // C50 stage B: the pre-scan JUDGES the byte, so a bad value type is refused where it is (as
+        // wasm-tools does), not after the pre-scan has read on to the section's end.
+        if (!isShorthandValType(b)) return error.BadValType;
+        return;
+    }
     // `exact` binds one heap type and does not stack, so at most one prefix.
     if (try r.readVarS33() == -0x1e) _ = try r.readVarS33();
 }
@@ -1550,10 +1728,10 @@ fn skipFieldType(r: *Reader) Error!void {
 }
 
 fn funcTypeAt(d: *Decoder, type_index: u32) Error!FuncType {
-    if (type_index >= d.comp_types.len) return error.IndexOutOfRange;
+    if (type_index >= d.comp_types.len) return noteWith(d, .type_index, type_index, error.IndexOutOfRange);
     return switch (d.comp_types[type_index]) {
         .func => |f| f,
-        else => error.BadType, // a struct/array type used where a func type is required
+        else => noteWith(d, .not_func_type, type_index, error.BadType), // a struct/array type used where a func type is required
     };
 }
 
@@ -1563,6 +1741,8 @@ fn decodeImportSection(d: *Decoder, r: *Reader) Error![]const Import {
     if (count > decode_limits.imports) return error.TooManyImports;
     const list = try d.a.alloc(Import, count);
     for (list) |*imp| {
+        // C50 stage B: an index refusal names the import ENTRY's start, as wasm-tools does.
+        const entry_at = r.offset();
         imp.module = try readName(d.a, r);
         imp.name = try readName(d.a, r);
         const kind: types.ExternKind = @enumFromInt(try r.readByte());
@@ -1574,7 +1754,7 @@ fn decodeImportSection(d: *Decoder, r: *Reader) Error![]const Import {
             // difference is what the LINK is allowed to accept for it.
             .func, .exact_func => blk: {
                 const ti = try r.readVarU32();
-                const ft = try funcTypeAt(d, ti);
+                const ft = funcTypeAt(d, ti) catch |err| return failAt(d, entry_at, err);
                 try d.func_space.append(d.a, ft);
                 try d.func_type_space.append(d.a, ti);
                 imp.type_index = ti;
@@ -1600,7 +1780,7 @@ fn decodeImportSection(d: *Decoder, r: *Reader) Error![]const Import {
                 // Tag import: an attribute byte (0 = exception) + a type index.
                 if ((try r.readByte()) != 0x00) return error.MalformedFlag;
                 const ti = try r.readVarU32();
-                const ft = try funcTypeAt(d, ti);
+                const ft = funcTypeAt(d, ti) catch |err| return failAt(d, entry_at, err);
                 try d.tag_space.append(d.a, ft);
                 try d.tag_type_space.append(d.a, ti);
                 imp.type_index = ti;
@@ -1686,19 +1866,45 @@ fn decodeExportSection(d: *Decoder, r: *Reader) Error![]const Export {
     if (count > decode_limits.exports) return error.TooManyExports;
     const list = try d.a.alloc(Export, count);
     for (list) |*e| {
+        const entry_at = r.offset(); // C50 stage B: an index refusal names the ENTRY, as wasm-tools does
         e.name = try readName(d.a, r);
         const kind: types.ExternKind = @enumFromInt(try r.readByte());
-        e.index = try r.readVarU32();
-        e.type = switch (kind) {
-            .func => .{ .func = try spaceAt(FuncType, d.func_space, e.index) },
-            .table => .{ .table = try spaceAt(TableType, d.table_space, e.index) },
-            .memory => .{ .memory = try spaceAt(MemoryType, d.mem_space, e.index) },
-            .global => .{ .global = try spaceAt(GlobalType, d.global_space, e.index) },
-            .tag => .{ .tag = try spaceAt(FuncType, d.tag_space, e.index) },
+        // The kind is judged BEFORE the index is read, so its refusal names the kind byte.
+        switch (kind) {
+            .func, .table, .memory, .global, .tag => {},
             else => return error.UnknownExternKind,
-        };
+        }
+        e.index = try r.readVarU32();
+        e.type = exportedType(d, kind, e.index) catch |err| return failAt(d, entry_at, err);
     }
     return list;
+}
+
+/// Refuse with `err`, naming offset `at` unless an inner level already named one (C50 stage B).
+fn failAt(d: *Decoder, at: usize, err: Error) Error {
+    if (d.err_at.* == null) d.err_at.* = at;
+    return err;
+}
+
+/// The type an export of `kind` and `index` names (the kind already judged by the caller).
+fn exportedType(d: *Decoder, kind: types.ExternKind, index: u32) Error!Extern {
+    return switch (kind) {
+        .func => .{ .func = spaceAt(FuncType, d.func_space, index) catch |e| return noteWith(d, .export_func, index, e) },
+        .table => .{ .table = spaceAt(TableType, d.table_space, index) catch |e| return noteWith(d, .export_table, index, e) },
+        .memory => .{ .memory = spaceAt(MemoryType, d.mem_space, index) catch |e| return noteWith(d, .export_memory, index, e) },
+        .global => .{ .global = spaceAt(GlobalType, d.global_space, index) catch |e| return noteWith(d, .export_global, index, e) },
+        .tag => .{ .tag = spaceAt(FuncType, d.tag_space, index) catch |e| return noteWith(d, .export_tag, index, e) },
+        else => error.UnknownExternKind,
+    };
+}
+
+/// Refuse with `err`, noting what its message names (C50 stage B) unless a note is already set.
+fn noteWith(d: *Decoder, what: What, value: u64, err: Error) Error {
+    if (d.note.what == .none) {
+        d.note.what = what;
+        d.note.value = value;
+    }
+    return err;
 }
 
 fn spaceAt(comptime T: type, space: std.ArrayList(T), index: u32) Error!T {
@@ -1769,7 +1975,7 @@ fn decodeElementSection(d: *Decoder, r: *Reader) Error![]const Element {
         // them was refused, so a segment was decoded as `flags & 7`: flags `8` with a valid flags-0
         // tail VALIDATED where wasm-tools, wasmrt and binaryang refuse it. Found by wasmrt's
         // differential fuzz (`0x41`, `0x4b`, `0x0d`, which only failed later, on their layouts).
-        if (flags > 7) return error.MalformedFlag;
+        if (flags > 7) return refuseAfter(r, error.MalformedFlag);
         e.table_index = 0;
         e.offset_expr = &.{};
         e.funcs = no_funcs;
@@ -1827,7 +2033,7 @@ fn decodeCodeSection(d: *Decoder, r: *Reader, payload_base: usize) Error![]const
         // so a malformed local vector can't run past the entry.
         const entry_size = try r.readVarU32();
         // C50 item 2 (contract v44): a function body's size, before its bytes are read.
-        if (entry_size > decode_limits.function_body_bytes) return error.FunctionBodyTooLarge;
+        if (entry_size > decode_limits.function_body_bytes) return refuseAfter(r, error.FunctionBodyTooLarge);
         const entry = try r.readBytes(entry_size);
         var er = Reader.initAt(entry, r.offset() - entry.len);
         // C50 item 3, stage A: the innermost reader records where it refused (see `Diagnostic`).
@@ -2388,5 +2594,49 @@ test "C50 stage A: a decode refusal names the absolute offset of the failing ite
         var diag: Diagnostic = .{};
         try std.testing.expectError(c[1], decodeDiag(std.testing.allocator, c[0], &diag));
         try std.testing.expectEqual(c[2], diag.offset);
+    }
+}
+
+// The pre-scan's value-type check (`isShorthandValType`) must accept exactly the one-byte types the
+// real decoder (`readValType`) does, or the two passes would judge one byte differently.
+test "isShorthandValType agrees with readValType over all 256 bytes" {
+    for (0..256) |i| {
+        const b: u8 = @intCast(i);
+        if (b == 0x63 or b == 0x64) continue; // the `(ref null? ht)` forms take more bytes
+        var r = Reader.init(&.{b});
+        const decoded = if (readValType(&r, &.{})) |_| true else |_| false;
+        try std.testing.expectEqual(decoded, isShorthandValType(b));
+    }
+}
+
+// 🔒 Letter C50 item 3, stage B: wasmtime's WORDS at wasmtime's offset. Each expected pair is what
+// `wasm-tools validate` 1.263 reported for the same bytes (2026-12-01).
+test "C50 stage B: a decode refusal is worded as wasmtime words it, at its offset" {
+    const h = [_]u8{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 };
+    const cases = [_]struct { []const u8, usize, []const u8 }{
+        .{ &.{ 0x00, 0x61, 0x73, 0x6d, 0x02, 0x00, 0x00, 0x00 }, 4, "unknown binary version:        0x2" },
+        .{ &(h ++ [_]u8{ 0x01, 0x05, 0x01, 0x60, 0x01, 0x99, 0x00 }), 13, "invalid value type" },
+        // an unknown section id under 0x80: refused at the payload, naming the id
+        .{ &(h ++ [_]u8{ 0x7f, 0x00 }), 10, "malformed section id: 127" },
+        // an id byte with its high bit set: refused at the id itself
+        .{ &(h ++ [_]u8{ 0xff, 0x00 }), 8, "malformed section id" },
+        .{ &(h ++ [_]u8{ 0x06, 0x04, 0x80, 0x89, 0x7a, 0x00 }), 10, "globals count exceeds limit of 1000000" },
+        // an import module name "e\xffv": refused at the name's LAST byte
+        .{ &(h ++ [_]u8{ 0x02, 0x09, 0x01, 0x03, 'e', 0xff, 'v', 0x01, 'f', 0x00, 0x00 }), 14, "malformed UTF-8 encoding" },
+        // `(export "f" (func 5))` with no functions: refused at the export ENTRY
+        .{ &(h ++ [_]u8{ 0x07, 0x05, 0x01, 0x01, 'f', 0x00, 0x05 }), 11, "unknown function 5: exported function index out of bounds" },
+        // a type count in six LEB bytes: refused at the fifth, which still continues
+        .{ &(h ++ [_]u8{ 0x01, 0x07, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00 }), 14, "invalid var_u32: integer representation too long" },
+    };
+    for (cases) |c| {
+        var diag: Diagnostic = .{};
+        const err = if (decodeDiag(std.testing.allocator, c[0], &diag)) |m| {
+            var mm = m;
+            mm.deinit();
+            return error.TestUnexpectedResult;
+        } else |e| e;
+        var buf: [160]u8 = undefined;
+        try std.testing.expectEqualStrings(c[2], diag.words(err, c[0], &buf));
+        try std.testing.expectEqual(c[1], diag.offset);
     }
 }

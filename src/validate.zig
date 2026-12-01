@@ -164,9 +164,29 @@ pub const FailureSite = struct {
     /// why `features.firstViolation` returns the feature rather than a bare failure, and
     /// why that answer needs somewhere to live once the gate moved inside `validateWith`.
     disabled_proposal: ?features.Feature = null,
+    /// A function BODY that did not decode (C50 stage B): the byte at the refusal, for its words.
+    decode_byte: ?u8 = null,
+
+    /// wasmtime's words for a function body that did not decode (C50 item 3, stage B), read from
+    /// `wasm-tools validate` 1.263 on the same bytes; null for any other failure.
+    pub fn decodeWords(self: FailureSite, e: anyerror, buf: []u8) ?[]const u8 {
+        const b = self.decode_byte orelse return null;
+        return switch (e) {
+            error.IllegalOpcode, error.UnsupportedOpcode => std.fmt.bufPrint(buf, "illegal opcode: 0x{x}", .{b}) catch null,
+            error.UnexpectedEof => "unexpected end-of-file",
+            error.LebOverflow => if (b & 0x80 != 0)
+                "invalid var_u32: integer representation too long"
+            else
+                "invalid var_u32: integer too large",
+            error.BadValType => "invalid value type",
+            else => null,
+        };
+    }
 };
 
 threadlocal var site: FailureSite = .{};
+/// Where in the body a body decode refused (set by `validateFunction`, read by its caller).
+threadlocal var body_decode_at: ?usize = null;
 
 /// Everything known about the most recent [`validate`] failure. Valid until the next `validate` call
 /// on this thread; all-null after a success.
@@ -417,6 +437,7 @@ pub fn validateWith(gpa: std.mem.Allocator, module: *const Module, era: features
     const imported = module.importedFuncCount();
     for (module.functions, module.code, 0..) |type_index, code, n| {
         const ft = module.funcSig(type_index) orelse return error.UndefinedType;
+        body_decode_at = null;
         validateFunction(arena.allocator(), module, ft, code, null, &refs, era) catch |e| {
             // Locate the failure for the diagnostic. `validateFunction` leaves `site.pc_hint` at the
             // instruction it stopped on; mapping that to a byte offset costs a re-decode of this one
@@ -424,7 +445,11 @@ pub fn validateWith(gpa: std.mem.Allocator, module: *const Module, era: features
             // `Instance.frameOffset` uses for trap frames, and the reason no offset is stored per
             // instruction. (The Rust port instead keeps a `u32` on `Instr`, free in its padding.)
             site.func_index = imported + @as(u32, @intCast(n));
-            site.offset = offsetOfPc(arena.allocator(), code, pc_hint);
+            if (body_decode_at) |p| {
+                // C50 stage B: the body did not decode — its refusal is at the body's offset plus p.
+                site.offset = std.math.cast(u32, code.body_offset + p) orelse std.math.maxInt(u32);
+                site.decode_byte = if (p < code.body.len) code.body[p] else null;
+            } else site.offset = offsetOfPc(arena.allocator(), code, pc_hint);
             return e;
         };
         _ = arena.reset(.retain_capacity);
@@ -642,7 +667,11 @@ fn validateFunction(a: std.mem.Allocator, module: *const Module, ft: Module.Func
         while (n > 0) : (n -= 1) try locals.append(a, l.type);
     }
 
-    const instrs = try opcode.decodeBody(a, code.body);
+    var at_in_body: usize = 0;
+    const instrs = opcode.decodeBodyAt(a, code.body, &at_in_body) catch |e| {
+        if (e != error.OutOfMemory) body_decode_at = at_in_body;
+        return e;
+    };
 
     // Local-init: parameters are always initialized; a *declared* defaultable
     // local starts initialized, but a non-nullable-ref one is non-defaultable and
@@ -2869,4 +2898,22 @@ test "F1r: a restricted era selects the TYPING RULES too, not only the admissibl
     on.set(.custom_descriptors, false);
     try std.testing.expectError(error.TypeMismatch, validateWith(a, &m, on));
     try std.testing.expectEqual(@as(?features.Feature, null), lastFailureSite().disabled_proposal);
+}
+
+// 🔒 Letter C50 item 3, stage B: a function BODY that does not decode is refused in wasmtime's
+// words at its byte in the module (`wasm-tools validate` 1.263: "illegal opcode: 0xff", offset 23).
+test "C50 stage B: a body that does not decode names its byte, in wasmtime's words" {
+    const bytes = [_]u8{
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // header
+        0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // type: () -> ()
+        0x03, 0x02, 0x01, 0x00, // function 0 has type 0
+        0x0a, 0x05, 0x01, 0x03, 0x00, 0xff, 0x0b, // code: no locals, 0xff, end
+    };
+    var m = try Module.decode(std.testing.allocator, &bytes);
+    defer m.deinit();
+    try std.testing.expectError(error.IllegalOpcode, validate(std.testing.allocator, &m));
+    const s = lastFailureSite();
+    try std.testing.expectEqual(@as(?u32, 23), s.offset);
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("illegal opcode: 0xff", s.decodeWords(error.IllegalOpcode, &buf).?);
 }
