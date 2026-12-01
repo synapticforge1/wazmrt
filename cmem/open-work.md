@@ -428,8 +428,9 @@ Waiting).
     CLI: 128K → table.grow 8192 refused, 8191 granted (= wasmrt); `--max-gc-bytes 1K` traps a 2,000-byte array.
   - surface: +2 −0 since 5.0.1 → MINOR (re-baselined `tools/surface/current.txt`, its OWN commit).
     Size: exe +5,120, lib +6,072, dll +4,608 since 4be6fc5, ceilings raised with the attribution.
-    ⚠️ C58's pushed `addfd2f` was over the size ceilings by 1,536 each (the gate was not run): its CI size
-    step most likely FAILED (not read: the log needs a sign-in). This change's ceilings fix it.
+    C58's pushed `addfd2f` was over the LOCAL size ceilings by 1,536 each (the gate was not run locally), but
+    its CI `checks` job PASSED (read from GitHub's check-runs API, 2026-12-01). ⚠️ "most likely FAILED" was
+    written here first: an inference, never read, and wrong. Read a run before naming its result.
   - contract v43's rows now say "wazmrt: built". Release: C58 + v43 together, MINOR (the owner's word).
 - **H47 — positions for wazmrt's answer (owner: accept unless a better option):** step 1 agreed:
   8 bytes per entry is wazmrt's real slot (`Value` = u64); `--max-memory` the one budget,
