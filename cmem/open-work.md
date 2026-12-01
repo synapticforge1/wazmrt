@@ -413,7 +413,7 @@ Waiting).
         equal wasm-tools 1.263 (version 4, value type 13, local 24, truncated 10, count 10; magic 0 = wasmtime);
         a test pins them; three mutants caught. A refusal after the last section names the last read's start:
         stage B checks those (data count, effective type size) against wasm-tools.
-      - ✅ B. Words — DONE 2026-12-01, not committed. The oracle is `wasm-tools validate` 1.263 on the same bytes:
+      - ✅ B. Words — DONE 2026-12-01 (`d8df582`). The oracle is `wasm-tools validate` 1.263 on the same bytes:
         `cmem/probes/c50-words.ts` corrupts seeds one byte at a time (3,406 modules from `c50-words-seed.wat` and
         four wasmtk modules). **Verdicts: 0 disagreements.** Module-level refusals (1,146): words 91%, offsets 86%,
         both 83%. Body refusals (108): words 70%, offsets 77%. Not wasmrt's source (§1a).

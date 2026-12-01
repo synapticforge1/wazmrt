@@ -10,7 +10,7 @@ Updated: 2026-12-01, at the end of the session
 
 ## Now
 - Contract v42–v45 written by wazmrt (the pen) and pushed; ⏳ PENDING MIRROR in wasmrt's copy.
-- C50 item 3: stage A committed (`040117b`); stage B built, not committed (words 91% / offsets 86% vs wasm-tools); C next.
+- C50 item 3: stages A (`040117b`) and B (`d8df582`) committed (words 91% / offsets 86% vs wasm-tools); C next.
 - H38 migration: steps 1–3 done (this file, the router `INDEX.md`, root `CLAUDE.md`); 4–7 open.
 - The project drive is on the test machines for the platform checks (`../workspace/cmem/machine-setup.md`).
 - CI passed on `bf0b28e` and on `c7fdd2e` (GitHub check-runs, read 2026-12-01).
