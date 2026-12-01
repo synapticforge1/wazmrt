@@ -428,7 +428,7 @@ Waiting).
           wazmrt reaches the byte that fails; and `readVecLen`'s count-against-bytes guard (kept: it is the
           amplification guard) refuses a count before wasm-tools would run out reading its items.
         - Tests "C50 stage B: …" (`src/Module.zig`, `src/validate.zig`); three mutants caught.
-      - ✅ C. Order — DONE 2026-12-01, not committed. Driven by the differential, not by the letter's list alone:
+      - ✅ C. Order — DONE 2026-12-01 (`999aac3`). Driven by the differential, not by the letter's list alone:
         - the code count is compared with the function count AT the code count (`FunctionCodeMismatch`), and
           functions with no code section are refused at the module's END (`MissingCodeSection`) — both at
           decode, as wasmtime; `binary.wast` calls them malformed. `validate`'s CountMismatch stays (hand-made
