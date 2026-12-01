@@ -981,6 +981,9 @@ pub const Instance = struct {
     /// Ceiling on total linear memory for this instance, carried so `memory.grow`
     /// enforces the same budget instantiation did.
     max_memory_bytes: usize,
+    /// This instance's ceilings over its DEFINED memories and tables, which point back at it
+    /// (`gpa`-owned; see `Budget`, letter C58).
+    budget: *Budget,
     /// Per-instance copies of the three backstops that used to be module-level
     /// constants. They became per-instance so an embedder can actually set them
     /// (the C ABI's `wazmrt_config_set_max_*`); the defaults are unchanged, so
@@ -1086,6 +1089,39 @@ pub const Instance = struct {
         /// any page size without knowing it. That is why this proposal is a conversion change
         /// rather than a memory-safety audit: the dangerous sites were already byte-based.
         page_size: u64 = 65536,
+        /// The budget of the instance that DEFINED this memory (null for a memory the host made).
+        /// `memory.grow` sums against it, wherever the grow runs — see `Budget`.
+        budget: ?*const Budget = null,
+    };
+
+    /// 🔒 **The resource ceilings of the instance that DEFINED a memory or table** (letter C58,
+    /// owner 2026-12-01: "yes"; `interop-security.md` §3.7). `--max-memory` and
+    /// `--max-table-elems` are a TOTAL per instance: instantiation always summed its defined
+    /// memories (tables), but `memory.grow` / `table.grow` compared ONE object with the whole
+    /// ceiling, so a module with two memories could grow each to nearly the ceiling. A grow now
+    /// sums the defining instance's objects, so an imported memory grows against its exporter's
+    /// budget, as at instantiation — wasmrt 4.1.0's rule. Owned by the instance (`gpa`); its
+    /// slices are views of the instance's own `memories` / `tables`, which live as long.
+    pub const Budget = struct {
+        max_memory_bytes: usize,
+        max_table_elems: usize,
+        /// The DEFINED memories and tables only (imports count where they were defined).
+        memories: []const *Memory,
+        tables: []const *Table,
+
+        /// Total bytes of the defined memories, counting `grown` at `new_len` bytes.
+        pub fn memoryBytesWith(self: *const Budget, grown: *const Memory, new_len: usize) ?usize {
+            var total: usize = 0;
+            for (self.memories) |m| total = std.math.add(usize, total, if (m == grown) new_len else m.bytes.len) catch return null;
+            return total;
+        }
+
+        /// Total entries of the defined tables, counting `grown` at `new_len` entries.
+        pub fn tableElemsWith(self: *const Budget, grown: *const Table, new_len: u64) ?u64 {
+            var total: u64 = 0;
+            for (self.tables) |t| total = std.math.add(u64, total, if (t == grown) new_len else t.entries.len) catch return null;
+            return total;
+        }
     };
 
     /// Memory index 0, or null if the module has no memory. The WASI host and the
@@ -1116,7 +1152,8 @@ pub const Instance = struct {
     /// `store` is the store whose funcref values this table's entries are
     /// written in. Carried so linking can REFUSE to import a table from another
     /// store rather than silently reinterpret its entries.
-    pub const Table = struct { entries: []Value, max: ?u64, is64: bool = false, store: ?*Store = null };
+    /// `budget`: the defining instance's (null for a table the host made) — see `Budget`.
+    pub const Table = struct { entries: []Value, max: ?u64, is64: bool = false, store: ?*Store = null, budget: ?*const Budget = null };
 
     /// A callable backing an imported function: another instance's exported
     /// function (module linking), a plain native host function, or a native
@@ -1653,7 +1690,20 @@ pub const Instance = struct {
             dropped.* = elem.mode != .passive;
         }
 
+        // The budget the defined memories and tables grow against (C58). Allocated last, after
+        // every fallible step, so no errdefer is needed; `deinit` frees it.
+        const budget = try gpa.create(Budget);
+        budget.* = .{
+            .max_memory_bytes = imports.max_memory_bytes,
+            .max_table_elems = imports.max_table_elems,
+            .memories = memories[imported_memories..],
+            .tables = tables[n_imported_tables..],
+        };
+        for (budget.memories) |m| m.budget = budget;
+        for (budget.tables) |t| t.budget = budget;
+
         self.* = .{
+            .budget = budget,
             .gpa = gpa,
             .arena = arena,
             .module = module,
@@ -1760,6 +1810,7 @@ pub const Instance = struct {
             self.gpa.destroy(t);
         };
         self.gpa.free(self.tables);
+        self.gpa.destroy(self.budget); // its slices viewed `memories` / `tables`, freed above
         self.gc_heap.deinit(self.gpa); // object slices are arena-backed (freed below)
         self.gpa.free(self.canon_ids);
         self.arena.deinit();
@@ -3369,8 +3420,13 @@ const Frame = struct {
                     // budget — a guest `table.grow` by ~2^32 would else realloc tens
                     // of GiB (the runtime twin of the instantiation-time cap).
                     const declared: u64 = tab.max orelse (if (tab.is64) std.math.maxInt(u64) else std.math.maxInt(u32));
-                    const max = @min(declared, self.inst.max_table_elems);
-                    if (new_len > max) {
+                    // 🔒 The entry budget is SUMMED over the defining instance's tables (letter
+                    // C58), as at instantiation; a table the host made is checked alone.
+                    const over_budget = if (tab.budget) |b|
+                        (if (b.tableElemsWith(tab, new_len)) |total| total > b.max_table_elems else true)
+                    else
+                        new_len > self.inst.max_table_elems;
+                    if (new_len > declared or over_budget) {
                         try self.pushTableFail(tab.is64); // growth refused
                     } else {
                         const grown = self.inst.gpa.realloc(old, @intCast(new_len)) catch {
@@ -3951,8 +4007,14 @@ const Frame = struct {
         // because `np` may now be up to 2^32 rather than 2^16.
         const nbytes = std.math.mul(usize, np, std.math.cast(usize, m.page_size) orelse return self.growFail(m.is64)) catch return self.growFail(m.is64);
         // Same budget instantiation enforces: else a module with a small minimum
-        // could just grow past the ceiling.
-        if (nbytes > self.inst.max_memory_bytes) return self.growFail(m.is64);
+        // could just grow past the ceiling. 🔒 SUMMED over the defining instance's memories
+        // (letter C58): checking this one memory alone let two memories each grow to nearly
+        // the whole ceiling. A memory the host made has no defining instance: it is checked
+        // alone against the instance growing it, as before.
+        if (m.budget) |b| {
+            const total = b.memoryBytesWith(m, nbytes) orelse return self.growFail(m.is64);
+            if (total > b.max_memory_bytes) return self.growFail(m.is64);
+        } else if (nbytes > self.inst.max_memory_bytes) return self.growFail(m.is64);
         // Page-allocator owned, and the grown tail is demand-zero either way:
         // a resize-in-place commits fresh (zero) pages, and a move lands in a
         // fresh mapping whose bytes past the copy are already zero. So no

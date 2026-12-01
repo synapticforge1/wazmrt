@@ -7357,6 +7357,68 @@ test "a defined table larger than the entry budget is refused at instantiation" 
     inst.deinit();
 }
 
+// 🔒 Letter C58 (owner 2026-12-01: "yes"): `--max-memory` / `--max-table-elems` are a TOTAL per
+// instance at growth, as at instantiation. Before, each grow compared ONE memory (table) with the
+// whole ceiling, so the third grow below was granted: memory $b alone (3 pages) fitted 4 pages.
+test "C58: memory.grow and table.grow are summed over the instance's memories and tables" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var m = try Module.decode(a, try assemble(a,
+        \\(module
+        \\  (memory $a 1) (memory $b 1)
+        \\  (table $t 1 funcref) (table $u 1 funcref)
+        \\  (func (export "ga") (param i32) (result i32) (memory.grow $a (local.get 0)))
+        \\  (func (export "gb") (param i32) (result i32) (memory.grow $b (local.get 0)))
+        \\  (func (export "gt") (param i32) (result i32) (table.grow $t (ref.null func) (local.get 0)))
+        \\  (func (export "gu") (param i32) (result i32) (table.grow $u (ref.null func) (local.get 0))))
+    ));
+    var inst: interp.Instance = undefined;
+    try inst.instantiateWithImports(a, &m, .{ .max_memory_bytes = 4 * 65536, .max_table_elems = 4 });
+    defer inst.deinit();
+    const grow = struct {
+        fn f(i: *interp.Instance, name: []const u8, n: i32) !i32 {
+            return interp.asI32((try i.invoke(name, &.{interp.i32Value(n)}))[0]);
+        }
+    }.f;
+    // Memories: 1 + 1 pages; +1 on $a (3 in all), +1 on $b (4 = the ceiling), +1 more on $b refused.
+    try std.testing.expectEqual(@as(i32, 1), try grow(&inst, "ga", 1));
+    try std.testing.expectEqual(@as(i32, 1), try grow(&inst, "gb", 1));
+    try std.testing.expectEqual(@as(i32, -1), try grow(&inst, "gb", 1));
+    try std.testing.expectEqual(@as(i32, -1), try grow(&inst, "ga", 1));
+    // Tables: the same shape in entries.
+    try std.testing.expectEqual(@as(i32, 1), try grow(&inst, "gt", 1));
+    try std.testing.expectEqual(@as(i32, 1), try grow(&inst, "gu", 1));
+    try std.testing.expectEqual(@as(i32, -1), try grow(&inst, "gu", 1));
+    try std.testing.expectEqual(@as(i32, -1), try grow(&inst, "gt", 1));
+    // A grow of 0 is still granted at the ceiling.
+    try std.testing.expectEqual(@as(i32, 2), try grow(&inst, "gb", 0));
+}
+
+// The same rule as wasmrt 4.1.0's `an_imported_memory_grows_against_its_defining_instances_budget`:
+// a memory grows against the budget of the instance that DEFINED it, wherever the grow runs.
+test "C58: an imported memory grows against its defining instance's budget" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var dm = try Module.decode(a, try assemble(a, "(module (memory (export \"mem\") 1))"));
+    var definer: interp.Instance = undefined;
+    try definer.instantiateWithImports(a, &dm, .{ .max_memory_bytes = 2 * 65536 });
+    defer definer.deinit();
+    var um = try Module.decode(a, try assemble(a,
+        \\(module
+        \\  (import "d" "mem" (memory 1))
+        \\  (func (export "g") (param i32) (result i32) (memory.grow (local.get 0))))
+    ));
+    var user: interp.Instance = undefined;
+    // The importer's own ceiling is the default (1 GiB); the definer's 2 pages must still bind.
+    try user.instantiateWithImports(a, &um, .{ .memories = &.{definer.memories[0]} });
+    defer user.deinit();
+    try std.testing.expectEqual(@as(i32, -1), interp.asI32((try user.invoke("g", &.{interp.i32Value(2)}))[0]));
+    try std.testing.expectEqual(@as(i32, 1), interp.asI32((try user.invoke("g", &.{interp.i32Value(1)}))[0]));
+    try std.testing.expectEqual(@as(usize, 2 * 65536), definer.memories[0].bytes.len);
+}
+
 // ⚠️ Both tests below used to write the handler as `(try_table (catch_all 0) …)`
 // directly in a `(func (result i32))` — i.e. label 0 meaning "the try_table
 // itself", which is how `wat.zig`, `validate.zig` and `interp.zig` all read it

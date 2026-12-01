@@ -402,13 +402,24 @@ Waiting).
   ⚠️ A gap found: `zig build capi-smoke` links its OWN `x86_64-windows-gnu` static build of
   `src/capi.zig`, not the installed `wazmrt.lib` or the DLL. So no gate runs C code against the
   shipped libraries. Owner's call whether to add one (C55 asks for the smoke "against them").
-- **C58 — next, after C51:** `memory.grow` (`src/interp.zig:3955`) and `table.grow` (`:3372`) check
-  one object against the instance budget; instantiation sums. Fix: sum per defining instance, as
-  wasmrt 4.1.0; a test from C58's two-memory, two-table module; rewrite the two contract rows
-  (wazmrt holds the pen); not released until H47 step 1 lands.
-- **H47 — next, with C58:** wasmrt's proposals (8 bytes per table entry; `--max-memory` the one
-  budget; `--max-table-elems` kept; `--max-gc-bytes`; 8-byte header plus declared widths). wazmrt
-  read: no collector; the GC heap is per INSTANCE (wasmrt: per store); `max_gc_objects` 2^24; no flag.
+- **C58 — DONE on `main`, not committed, NOT released (waits on H47 step 1):** a per-instance
+  `Budget` (`src/interp.zig`) that each defined memory and table points at; `memory.grow` and
+  `table.grow` sum the defining instance's objects; a host-made one is checked alone, as before.
+  Tests: two in `src/wat.zig` ("C58: …"), each failing on the old check (a mutant per kind).
+  Gates: `test` 846/846, `test-safe` and `test-shipped` 844/844, `capi-smoke features` green.
+  C58's `two_wasi.wat`: 64M/1000 → exit 0, 128M/2000 → 11, as wasmrt. Contract v42 written
+  (`interop.md`, `interop-cli-flags.md`, `interop-security.md` §3.7, change log), ⏳ PENDING MIRROR.
+  ⚠️ `zig build surface` says +0 −0 (patch): its checks do not see a ceiling. wasmrt called the same
+  change MINOR with a Breaking Changes row (a run can refuse what 5.0.1 granted). The owner decides.
+- **H47 — positions for wazmrt's answer (owner: accept unless a better option):** step 1 agreed:
+  8 bytes per entry is wazmrt's real slot (`Value` = u64); `--max-memory` the one budget,
+  `--max-table-elems` kept. ⚠️ The defaults (1 GiB; 2^27 entries = 1 GiB at 8 bytes) then share
+  one GiB. Step 2 agreed: an 8-byte header plus declared widths; `--max-gc-bytes`. "Who is
+  charged": wazmrt's GC heap is per INSTANCE, wasmrt's per store; for a one-module CLI run (the
+  contract's scope) the two are the same, so the row can say so and leave linked modules to each
+  runtime. Step 3: wazmrt frees no GC object; a collector needs roots (frames, locals, globals,
+  tables, exception boxes, across the store), a generation check (a reference is an index), and
+  field storage off the instance arena (objects' fields are arena-allocated). Large; not started.
 
 **Every OTHER letter addressed to wazmrt is done on wazmrt's side** (2026-10-24, H24 included: the ★
 block re-copied, `462e0e8`; 2026-10-27, H27 + C8: ★ block re-stamped with the canonical

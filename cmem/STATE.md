@@ -12,7 +12,7 @@ Updated: 2026-12-01, at the end of the session
 - H38 migration: steps 1–3 done (this file, the router `INDEX.md`, root `CLAUDE.md`); 4–7 open.
 - The project drive moves to the test machines for the platform checks (`../workspace/cmem/machine-setup.md`).
 - H43: done; before the drive moved (2026-11-27) everything machine-only was pulled into the project.
-- wasmrt 4.1.0 is released; letters C50, C58, H47 open. C51 mirrored, H44, H46, C55 done (2026-12-01, uncommitted).
+- C58 done on `main` (growth summed per defining instance; contract v42), uncommitted, unreleased until H47 step 1.
 
 ## Review
 - Run for: the release tooling, v5.0.0..v5.0.1 (round 12, class by class, the 2026-11-13 method)
@@ -25,7 +25,7 @@ Updated: 2026-12-01, at the end of the session
 2. H37 (a)–(c), (f): `review-process.md` slots, `platforms.md`, gitignored `review-issues.md`, Owner commands.
 3. H37 (d), (e): the release script runs the review set; the test steps leave CI (rehearsed first).
 4. H38 steps 4–7: archive closed items, split files over 25 KB, wrap long lines, `scripts/check-cmem.ts`.
-5. C58 then H47 (owner: yes; one release once H47 step 1 lands); C50 item 1 (owner: yes); answer C51, C55, H44, H46.
+5. Answer C58 and H47 (positions in `open-work.md`); H47 steps 1–2 once wasmrt agrees; C50 item 1 (owner: yes).
 
 ## Waiting on owner
 - Round 12 vs H37's review (above); dropping CI's test steps (H37 e).
