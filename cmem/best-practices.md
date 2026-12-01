@@ -36,7 +36,7 @@ would have been dead. **The answer was nearly right and the reason was invented.
 reason you did not check is not being right; it is being lucky, and luck does not survive the next
 edit.*
 
-**What this has already cost here, four times, all the same shape — a claim written from READING:**
+**What this has already cost here, six times, all the same shape — a claim written from READING (or from nothing):**
 
 | claim | reality when finally run |
 | --- | --- |
@@ -44,6 +44,8 @@ edit.*
 | *"`--dir .:/` is a working wazmrt invocation"* | it has never worked; the drive-letter guard eats it |
 | *"the summarize row is AGREED, output identical"* | the text differs; only behaviour and exit code agreed |
 | the `--features` alias rationale above | wasm-tools uses none of those names |
+| *"`addfd2f`'s CI size step most likely FAILED"* (2026-12-01, from the local gate, never read) | GitHub's check-runs API, no sign-in needed: `checks` SUCCESS |
+| *"`atomic.fence`'s nonzero byte: refused, as on wasmrt"* (2026-12-01, a contract row from memory) | the decoder read the byte and ignored it: ACCEPTED |
 
 ⚠️ **This rule outranks speed, and it outranks a plausible chain of reasoning.** If the proof is
 expensive, say the claim is unverified — ⬜ **UNVERIFIED is a legitimate status and a guess wearing

@@ -13,6 +13,25 @@ Line numbers are hints (they drift) — the function/construct name is the durab
 
 ---
 
+## 🔧 FIXED 2026-12-01 — four defects found while answering wasmrt's letters (C58, C61, C50)
+
+None was found by a wazmrt test; each now has one, held by a mutant. All on `main`, unreleased.
+
+- **Growth ceilings checked ONE object** (C58, found by rsxtk in wasmrt): `memory.grow` / `table.grow`
+  compared the growing object alone with the per-instance total, while instantiation summed. Root cause:
+  the run-time check was written as "the same budget", but read a different quantity. Fix `addfd2f`.
+- **`array.new` / `array.new_default` allocated before any ceiling** (found reading the code for C61):
+  a guest-chosen length up to 2^32 − 1 was allocated and FILLED (32 GiB of slots) before `allocObject`
+  checked the object count. Root cause: the only GC ceiling counted objects, so it could only run once the
+  object existed. Fix `bf0b28e`: notional bytes charged BEFORE the fields are allocated.
+- **Decode had no count limits** (C50 item 2): 15 MB of types took 1,251 MB, 20 MB of functions 1,311 MB.
+  `readVecLen`'s "length ≤ bytes left" bounds a COUNT by the input, not what each entry costs. Fix `bdd22c4`.
+- **`atomic.fence`'s reserved byte was read and ignored** (found writing C50's contract row): a nonzero
+  byte decoded as a fence; wasmrt refuses it. Fix `c7fdd2e`. ⚠️ The row was first written "refused, as on
+  wasmrt" from memory; reading the decoder showed the opposite.
+
+---
+
 ## 🔍 REVIEW 2026-11-13, round 12 — then CLASS BY CLASS (owner: "fix C and retest for that class … then Class B then Class A")
 
 Round 12's three reviewers (`checkPath` measured against cmd.exe; the release-notes checks and the

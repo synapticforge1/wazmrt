@@ -745,6 +745,28 @@ in the spec suite), not for tightness.
 
 🚦 **Left for Track S to price:** whether the default should be lower for the C ABI than for the CLI,
 and whether an embedder-supplied *deadline* — which does need a thread — belongs in the ABI at all.
+
+## 🆕 Memory a module can claim: summed, one budget, GC in bytes, decode limits (2026-12-01; contract v42–v45)
+
+Four changes, all on `main`, unreleased (letters C58, H47, C50; `interop-security.md` §3.7 / §3.7b):
+
+- **Growth is summed** (C58, `addfd2f`). `memory.grow` / `table.grow` compared ONE object with the per-
+  instance ceiling, so a module with two memories could hold nearly twice `--max-memory`. A grow now sums
+  the defining instance's memories (tables); an imported one grows against its definer's budget.
+- **One byte budget** (H47 step 1, `bf0b28e`): `--max-memory` counts the memories AND 8 bytes per table
+  entry; `--max-table-elems` stays beside it.
+- **GC objects in bytes** (H47 step 2, `bf0b28e`): `--max-gc-bytes`, 256 MiB of NOTIONAL bytes, charged
+  BEFORE an object's fields exist. 🚨 It closed a real hole: `array.new` / `array.new_default` allocated and
+  filled a guest-chosen length — up to 2^32 − 1 eight-byte slots, 32 GiB — before ANY ceiling was checked
+  (the object COUNT was checked only after). Found reading the code for C61, not by a test; a test now
+  asks for that length. Stored size is at most 8× notional here (one `Value` per field): 2 GiB.
+- **Decode limits** (C50 item 2, `bdd22c4`): `Module.decode_limits`, checked before the storage each
+  bounds is allocated. Measured first: without them 15 MB of types took 1,251 MB and 20 MB of functions
+  1,311 MB (5–83× a module's size across the counts); with them every probe module is refused at 4–30 MB.
+
+❌ **Still not bounded: what the GC heap HOLDS over time.** There is no collector, so the ceiling is
+"bytes ever allocated", not "bytes live" — a long-running GC program meets it however little it keeps
+(H47 step 3, for the owner to schedule).
 ## Threat model — state the boundary honestly
 
 | Attacker | What stops them |

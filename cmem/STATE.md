@@ -3,16 +3,17 @@
 Updated: 2026-12-01, at the end of the session
 
 ## Version
-- Released: 5.0.1 on 2026-11-12 (the first release made by CI); nothing unreleased on `main` but memory
-- Working branch: main
-- Zig 0.17.1 is the minimum
+- Released: 5.0.1 on 2026-11-12 (the first release made by CI)
+- Unreleased on `main` (pushed, `c7fdd2e`): C58, H47 steps 1–2, C50 items 1–2, the `atomic.fence` refusal
+- The next release is at least MINOR (surface gate +2 −0); README has its "next (unreleased)" rows
+- Working branch: main · Zig 0.17.1 is the minimum
 
 ## Now
-- Taking up the workspace standards of 2026-11-17 / 11-19: letters H37, H38, H41, H42, H43.
+- Contract v42–v45 written by wazmrt (the pen) and pushed; ⏳ PENDING MIRROR in wasmrt's copy.
+- C50 item 3 ADOPTED (owner): decode refusals in wasmtime's words and offsets; stage A (offsets) is next.
 - H38 migration: steps 1–3 done (this file, the router `INDEX.md`, root `CLAUDE.md`); 4–7 open.
-- The project drive moves to the test machines for the platform checks (`../workspace/cmem/machine-setup.md`).
-- H43: done; before the drive moved (2026-11-27) everything machine-only was pulled into the project.
-- C58 (v42, pushed) and H47 steps 1–2 (v43, built, uncommitted) wait for one release, MINOR by the surface gate.
+- The project drive is on the test machines for the platform checks (`../workspace/cmem/machine-setup.md`).
+- CI on `bf0b28e` passed; CI on `c7fdd2e` was running at the session's end (not yet read).
 
 ## Review
 - Run for: the release tooling, v5.0.0..v5.0.1 (round 12, class by class, the 2026-11-13 method)
@@ -21,18 +22,18 @@ Updated: 2026-12-01, at the end of the session
 - Platforms passed: none recorded under H37 yet
 
 ## Next
-1. Decide with the owner: finish round 12, or carry its open issues into H37's review.
-2. H37 (a)–(c), (f): `review-process.md` slots, `platforms.md`, gitignored `review-issues.md`, Owner commands.
-3. H37 (d), (e): the release script runs the review set; the test steps leave CI (rehearsed first).
-4. H38 steps 4–7: archive closed items, split files over 25 KB, wrap long lines, `scripts/check-cmem.ts`.
-5. Commit v45 (the fence); C50 item 3 in stages A–C (`open-work.md`); push; release after H37's reviews.
+1. C50 item 3, stages A–C (`open-work.md` § C50): offsets, wasmtime's words (wasm-tools the oracle), ordering.
+2. Decide with the owner: finish round 12, or carry its open issues into H37's review.
+3. H37 (a)–(c), (f): `review-process.md` slots, `platforms.md`, gitignored `review-issues.md`.
+4. H37 (d), (e) — the release script runs the review set; the test steps leave CI — then the release.
+5. H38 steps 4–7 (before contract v46: move old change-log entries down; wasmrt mirrors it).
 
 ## Waiting on owner
-- Round 12 vs H37's review (above); dropping CI's test steps (H37 e).
-- C55's C gate on the shipped libraries (whether to add one).
-- `ZIG_LOCAL_CACHE_DIR` is user-wide, so every Zig build on the machine shares wazmrt's cache.
+- Round 12 vs H37's review; dropping CI's test steps (H37 e); the next release's level and word.
+- C55's gap: no gate runs C against the shipped `wazmrt.lib` / DLL (whether to add one).
+- H47 step 3 (a GC collector) to schedule. `ZIG_LOCAL_CACHE_DIR` is user-wide (shared by every Zig build).
 
 ## Read next
-- [open-work.md](open-work.md): every open item, with its record
+- [open-work.md](open-work.md): every open item, with its record (§ 2026-12-01 for today's letters)
 - [working-rules.md](working-rules.md): before the first commit or command
-- [known-issues.md](known-issues.md): § REVIEW 2026-11-13, round 12, when the review resumes
+- [interop.md](interop.md): before a CLI or security change (v45; its parts list)
