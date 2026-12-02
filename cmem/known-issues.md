@@ -13,6 +13,37 @@ Line numbers are hints (they drift) — the function/construct name is the durab
 
 ---
 
+## 🔧 FIXED 2026-12-02 — re-review rounds 7 and 8 of the H37 review (`71dda5e`)
+
+Each fix has a test and a mutant (`review-mutants/mutants-r16…r19`, 71 caught). The full record, with every
+reproducer and measurement, is the gitignored `review-issues.md` § rounds 7–8. All on `main`, unreleased.
+
+- **`memory.grow` could reach 2^32 one-byte pages** (round 7, hardening): its cap was 2^addr / page_size, one
+  past decode's `MemoryType.maxPages`; `memory.size` then panicked in `pagesAsI32`. Root cause: the cap was
+  written twice. Fix: grow uses `maxPages`, the one definition.
+- **A Git Bash pipe crashed every stdio writer** (round 7, passed on by basic): MSYS opens its pipes for
+  ASYNCHRONOUS I/O; Zig std's `File.stdout()` always says synchronous, so a pending write hit `unreachable`.
+  Fix: `src/stdio.zig` reads the handle's real mode (`NtQueryInformationFile`).
+- **Wrong verdicts under `--features`** (rounds 7–8): no instruction-carried type was gated (block types,
+  `select t`, `ref.null`'s heap); a type-index block type did not need multi-value; a non-null `(ref noexn)`
+  was gc's (`valTypeNeeds` lacked `.nullexnref_nn`). `select t` accepted internal tag bytes 0x54–0x67.
+- **A valid constant expression 17 values deep failed instantiation** (round 8): the evaluator's fixed
+  `[16]Value`. Fix: the stack is sized from the expression (each pushing instruction is ≥ 2 bytes).
+- **C ABI: a WASI guest's output was never flushed, and `inherit_stdin` was ignored** (round 8, hardening):
+  "hi\n" never appeared, 200,000 lines lost the last 4 KiB, every call reported success. Root cause: `Wasi`
+  flushes only on `fd_sync`, and the CLI flushes at process exit — a path a library never reaches, so every
+  test through the CLI passed. Fix: `WasiState.flush` whenever guest code returns.
+- **The CLI exited 0 when its output could not be written, and printed every diagnostic on stdout** (round 8,
+  F3; owner: "we need to be able to write the output"): `>&-` and `| head -1` were silent successes, and an
+  error was lost exactly when stdout failed. Fix: `outputVerdict` (`Io.File.Writer.err`), `diagOut` (stderr).
+  Contract v47.
+- **Malformed constant expressions were skimmed, not decoded** (round 7): wasm-tools decodes them while
+  parsing; wazmrt's hand-kept skimmer called them validation failures or misread the rest of the section.
+  Fix: decoded with the body decoder (`opcode.decodeInstr`), bytes kept. Left by scope: 19 VALIDATION-class
+  shapes worded at validation with no offset (verdicts agree).
+
+---
+
 ## 🔧 FIXED 2026-12-01 — four defects found while answering wasmrt's letters (C58, C61, C50)
 
 None was found by a wazmrt test; each now has one, held by a mutant. All on `main`, unreleased.

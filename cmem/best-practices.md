@@ -1095,6 +1095,20 @@ release's, S1 when the behaviour input has no lines, and the size gate when it m
 Each guard went in BEFORE its first green run. A clean verdict over an empty comparison is the most
 convincing false pass there is. — S1 / S2, 2026-10-23 (the size gate's lesson, Track B-e)
 
+- 🎓 **Test a library through its LIBRARY entry points, not only through the CLI that wraps it** (round 8, R8-H1).
+  The C ABI's WASI output was never flushed; every test passed because they ran through the CLI, whose exit
+  flushes. Whatever the process boundary does for free — flushing, freeing, closing — a library caller does not
+  get. → `known-issues.md` § FIXED 2026-12-02.
+- 🎓 **Check a sink's sticky error ONCE at the end, rather than trusting each write's `catch`** (owner: "we need
+  to be able to write the output"). Seventy-odd prints each dropped their error; one read of
+  `Io.File.Writer.err` at exit covered all of them, the guest's writes included.
+- 🎓 **A gate that is always red is no gate: grade a path-dependent number only where the path is fixed**
+  (owner: "leave it to the CI"). The static lib's exact ceiling was +22 to +28 over on every local run, so a real
+  overrun would have looked the same. Measure and print it locally; grade it in CI.
+- 🎓 **When a fix makes a README sentence true, test the sentence across the whole space it names** (round 8):
+  "`--features` judges the types an instruction carries" was true for the shapes tested and false for a
+  type-index block type and a non-null `(ref noexn)`.
+
 ## 5. Recording what you found
 
 **"Update the project memory" means AUDIT for stale live claims, not edit the files you happened to

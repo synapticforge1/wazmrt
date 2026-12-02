@@ -655,6 +655,9 @@ zig build conformance -Doptimize=ReleaseFast -Dfailures=600 \
   column. **The runner reports a skip TOTAL with no breakdown; that is why both numbers were wrong.**
   Until it reports reasons, `grep -c "(module quote" <corpus>` and its siblings are the only way to
   size a runner gap.
+- 🔒 **The static lib is graded by the size gate in CI ONLY** (2026-12-02, owner: "leave it to the CI"): its line in
+  `tools/size-ceilings.txt` carries `ci`, graded when `CI=true`; locally it prints "not graded here". Its size moves
+  with the build path (+22 to +28 between clones). The exe and dll stay graded everywhere.
 - ⚠️ **Run `zig build size -Doptimize=small` in the same session** (`ReleaseSmall` before Zig 0.17).
   Nothing invokes it automatically and the ceilings drifted 22–25 KB between 2026-08-11 and
   2026-08-13 because of that. ⚠️ **And run `zig build dll -Doptimize=small` too** *(since Track B-e

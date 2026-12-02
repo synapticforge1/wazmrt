@@ -439,6 +439,8 @@ Waiting).
           VALIDATION failures, so they STAY there (wasmrt chose decode; item 3 is about decode refusals),
           now in wasmtime's words at its offset (just after the opcode): `FailureSite.controlWords`.
         - a constant expression already ends at its first `end` (`skipConstExpr`); nothing to change.
+          ⚠️ Superseded 2026-12-02 (review round 7): the skimmer is DELETED; every constant expression is
+          decoded while parsing with the body decoder (`opcode.decodeInstr`), as wasm-tools does.
         - Tried and REMOVED, measured worse: reading an over-long code entry's locals before its EOF.
         - Result (3,406 corrupted modules): module-level words 95%, offsets 89%, both 87%; body 70% / 77%;
           verdicts 0 disagreements. Left: `readVecLen`'s count guard (kept), wasm-tools streaming past an

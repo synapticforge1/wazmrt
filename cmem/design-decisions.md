@@ -2,6 +2,22 @@
 
 Load-bearing choices and gotchas that must not be silently reverted. Dated; newest context wins.
 
+## Decisions of 2026-12-02 (review rounds 7–8; owner words quoted)
+
+- 🔒 **CLI streams: stdout carries RESULTS, stderr carries DIAGNOSTICS; output that could not be written FAILS the
+  run** ("we need to be able to write the output"; contract v47, `interop-cli-errors.md` §2.3). Results: the
+  summary, `validation: OK` / `FAILED`, an export's results, the guest's fd 1. Diagnostics: `error:`,
+  `warning:`, `trap:`, verification refusals and the prompt — through `diagOut`, never `out` directly. Exit 1
+  when a stdout / stderr write failed, unless the run already failed with its own code.
+- 🔒 **An opcode byte NO proposal defines is `IllegalOpcode`; one wazmrt merely does not implement is
+  `UnsupportedOpcode`** ("Illegal except 0xe0–e6"). Of the frozen guard's 48 bytes, wasm-tools 1.263 knows only
+  stack-switching's 0xE0–0xE6. Was "only 0xFF is illegal". A proposal that assigns one of the 41 re-opens it.
+- 🔒 **Constant expressions are DECODED while parsing, the result discarded, the bytes kept** ("I agree with the
+  recommendation"): one decoder for bodies and expressions; no per-item memory; 10M element items +12% time.
+- 🔒 **A size ceiling whose number moves with the build PATH is graded in CI only** ("leave it to the CI"): the
+  `ci` flag in `tools/size-ceilings.txt` (the static lib). Locally it is measured and printed "not graded
+  here", never reported OK.
+
 ## Invariants
 
 - 🔑 **A REFERENCE VALUE NAMES AN ENTITY, NOT AN INDEX — AND THE ENTITIES ARE OWNED BY AN
