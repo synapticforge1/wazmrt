@@ -879,14 +879,25 @@ fn readBlockType(r: *Reader) DecodeError!BlockType {
     const first = try r.peekByte();
     if (first == 0x63 or first == 0x64) {
         _ = try r.readByte();
-        const he = try readHeapTypeExact(r);
+        const he = try readValHeapTypeExact(r);
         return .{ .ref = .{ .nullable = first == 0x63, .heap = he.heap, .exact = he.exact } };
     }
-    const v = try r.readVarS33();
-    if (v >= 0) {
+    // 🔒 wasm-tools 1.263's reading (review round 7, measured): a ONE-byte code 0x40–0x7f is a value type
+    // (or 0x40, empty), refused as "invalid value type" at that byte; ANY other encoding is an s33 type
+    // index, a negative one refused as "invalid function type" just past it. Read as one s33 before, so
+    // `ff 7f` — an over-long encoding of i32's code — was ACCEPTED as `i32`, and bad codes read
+    // "illegal opcode".
+    if (first < 0x40 or first > 0x7f) {
+        const v = try r.readVarS33();
+        if (v < 0) {
+            r.mark = r.pos;
+            return error.BadBlockType;
+        }
         if (v > std.math.maxInt(u32)) return error.UnsupportedOpcode; // guard the @intCast
         return .{ .type_index = @intCast(v) };
     }
+    _ = try r.readByte(); // marks this byte for a refusal
+    const v: i64 = @as(i64, first) - 0x80;
     return switch (v) {
         -64 => .empty,
         -1 => .{ .value = .i32 },
@@ -903,13 +914,19 @@ fn readBlockType(r: *Reader) DecodeError!BlockType {
         -22 => .{ .value = .arrayref }, // 0x6a
         -23 => .{ .value = .exnref }, // 0x69 (exception ref)
         -15 => .{ .value = .nullref }, // 0x71 (none)
+        // The other three bottoms, as `Module.readValType` reads them (review round 7, F4: a block
+        // typed `nullfuncref` / `nullexternref` / `nullexnref` was refused as an illegal opcode,
+        // while wasm-tools 1.263 accepts it — a VALID module refused).
+        -14 => .{ .value = .nullexternref }, // 0x72 (noextern)
+        -13 => .{ .value = .nullfuncref }, // 0x73 (nofunc)
+        -12 => .{ .value = .nullexnref }, // 0x74 (noexn)
         // 🚨 **REMOVED 2026-09-20 (Track B): the same nine synthetic tags, as s33 negatives.**
         // See `Module.readValType` for the full account — the emitter stopped writing them, both
         // readers kept accepting them, and `-30` (0x62) collided with custom-descriptors' `exact`.
         // A block type is read here and a param type there; leaving one reader lenient would have
         // meant the byte was refused in half the positions, which is the failure mode the comment
         // above `0x57` in that file was written about.
-        else => error.UnsupportedOpcode,
+        else => error.BadValType,
     };
 }
 
@@ -1180,8 +1197,10 @@ fn readTryTable(r: *Reader, a: std.mem.Allocator) (DecodeError || std.mem.Alloca
 /// building, so their assertions become SKIPS rather than failures.
 pub fn readHeapTypeExact(r: *Reader) DecodeError!struct { heap: HeapType, exact: bool } {
     const first = try r.readVarS33();
+    try refuseHugeTypeIndex(r, first);
     if (first == -0x1e) { // 0x62 — the `exact` former
-        const inner = try readHeapType(r);
+        // After `exact` the index is a u32 in wasm-tools: its encoding fault is var_u32's (round 8).
+        const inner = readHeapType(r) catch |e| return if (e == error.LebOverflowS33) error.LebOverflow else e;
         // Concrete only; `(ref (exact any))` and friends are malformed.
         if (inner != .concrete) return error.BadValType;
         return .{ .heap = inner, .exact = true };
@@ -1189,8 +1208,27 @@ pub fn readHeapTypeExact(r: *Reader) DecodeError!struct { heap: HeapType, exact:
     return .{ .heap = try heapTypeFromCode(first), .exact = false };
 }
 
+/// `readHeapTypeExact` for the heap type of a VALUE type (`0x63` / `0x64` then a heap type: a block type,
+/// `select t`), where a code that names no heap type is "invalid value type", as wasm-tools 1.263 words
+/// it (review round 7, F7; measured on block, loop, if and `select t`). Where only a heap type stands
+/// (`ref.null`, the casts) it stays `BadHeapType`, "invalid heap type".
+fn readValHeapTypeExact(r: *Reader) DecodeError!struct { heap: HeapType, exact: bool } {
+    const he = readHeapTypeExact(r) catch |e| return if (e == error.BadHeapType) error.BadValType else e;
+    return .{ .heap = he.heap, .exact = he.exact };
+}
+
 pub fn readHeapType(r: *Reader) DecodeError!HeapType {
-    return heapTypeFromCode(try r.readVarS33());
+    const v = try r.readVarS33();
+    try refuseHugeTypeIndex(r, v);
+    return heapTypeFromCode(v);
+}
+
+/// A heap type's index of 2^20 or more: wasm-tools' implementation limit, refused while parsing, just past
+/// the index (review round 7, F1) — as `Module.readHeapTypeRefEx` does outside bodies.
+fn refuseHugeTypeIndex(r: *Reader, v: i64) DecodeError!void {
+    if (v < 1 << 20) return;
+    r.mark = r.pos;
+    return error.TypeIndexTooLarge;
 }
 
 /// A `ref.test`/`ref.cast` target: nullability (from the sub-opcode) plus an exactness-aware heap
@@ -1286,239 +1324,278 @@ fn decodeBodyImpl(
         // out-of-range (UB in ReleaseFast). These offsets only label trap
         // backtraces, so clamping is cosmetic where the cast was not.
         if (offsets) |o| try o.append(a, std.math.cast(u32, r.pos) orelse std.math.maxInt(u32));
-        const b0 = try r.readByte();
-        if (b0 == 0xfb) {
-            // 0xFB-prefixed GC op: a LEB sub-opcode picks the internal Op tag,
-            // then its immediates (a type index, a type+field, or a type+count).
-            const instr: Instr = switch (try r.readVarU32()) {
-                0x00 => .{ .op = .struct_new, .imm = .{ .gc_type = try r.readVarU32() } },
-                0x01 => .{ .op = .struct_new_default, .imm = .{ .gc_type = try r.readVarU32() } },
-                0x20 => .{ .op = .struct_new_desc, .imm = .{ .gc_type = try r.readVarU32() } },
-                0x21 => .{ .op = .struct_new_default_desc, .imm = .{ .gc_type = try r.readVarU32() } },
-                0x22 => .{ .op = .ref_get_desc, .imm = .{ .gc_type = try r.readVarU32() } },
-                0x02 => .{ .op = .struct_get, .imm = try readGcField(&r) },
-                0x03 => .{ .op = .struct_get_s, .imm = try readGcField(&r) },
-                0x04 => .{ .op = .struct_get_u, .imm = try readGcField(&r) },
-                0x05 => .{ .op = .struct_set, .imm = try readGcField(&r) },
-                0x06 => .{ .op = .array_new, .imm = .{ .gc_type = try r.readVarU32() } },
-                0x07 => .{ .op = .array_new_default, .imm = .{ .gc_type = try r.readVarU32() } },
-                0x08 => .{ .op = .array_new_fixed, .imm = .{ .gc_type_n = .{ .type_index = try r.readVarU32(), .n = try r.readVarU32() } } },
-                0x09 => .{ .op = .array_new_data, .imm = .{ .gc_data = .{ .type_index = try r.readVarU32(), .data = try r.readVarU32() } } },
-                0x0a => .{ .op = .array_new_elem, .imm = .{ .gc_elem = .{ .type_index = try r.readVarU32(), .elem = try r.readVarU32() } } },
-                0x10 => .{ .op = .array_fill, .imm = .{ .gc_type = try r.readVarU32() } },
-                0x11 => .{ .op = .array_copy, .imm = .{ .gc_array_copy = .{ .dst = try r.readVarU32(), .src = try r.readVarU32() } } },
-                0x12 => .{ .op = .array_init_data, .imm = .{ .gc_data = .{ .type_index = try r.readVarU32(), .data = try r.readVarU32() } } },
-                0x13 => .{ .op = .array_init_elem, .imm = .{ .gc_elem = .{ .type_index = try r.readVarU32(), .elem = try r.readVarU32() } } },
-                0x0b => .{ .op = .array_get, .imm = .{ .gc_type = try r.readVarU32() } },
-                0x0c => .{ .op = .array_get_s, .imm = .{ .gc_type = try r.readVarU32() } },
-                0x0d => .{ .op = .array_get_u, .imm = .{ .gc_type = try r.readVarU32() } },
-                0x0e => .{ .op = .array_set, .imm = .{ .gc_type = try r.readVarU32() } },
-                0x0f => .{ .op = .array_len, .imm = .none },
-                0x14 => .{ .op = .ref_test, .imm = .{ .ref_cast = try readRefTypeExact(&r, false) } },
-                0x15 => .{ .op = .ref_test, .imm = .{ .ref_cast = try readRefTypeExact(&r, true) } },
-                0x16 => .{ .op = .ref_cast, .imm = .{ .ref_cast = try readRefTypeExact(&r, false) } },
-                0x17 => .{ .op = .ref_cast, .imm = .{ .ref_cast = try readRefTypeExact(&r, true) } },
-                0x18 => .{ .op = .br_on_cast, .imm = try readBrCast(&r) },
-                0x19 => .{ .op = .br_on_cast_fail, .imm = try readBrCast(&r) },
-                // custom-descriptors (D4). The `_desc_eq` casts mirror their plain
-                // twins byte for byte and add a DESCRIPTOR operand on the stack —
-                // nothing extra in the immediate, so the readers are shared.
-                0x23 => .{ .op = .ref_cast_desc_eq, .imm = .{ .ref_cast = try readRefTypeExact(&r, false) } },
-                0x24 => .{ .op = .ref_cast_desc_eq, .imm = .{ .ref_cast = try readRefTypeExact(&r, true) } },
-                0x25 => .{ .op = .br_on_cast_desc_eq, .imm = try readBrCast(&r) },
-                0x26 => .{ .op = .br_on_cast_desc_eq_fail, .imm = try readBrCast(&r) },
-                0x1c => .{ .op = .ref_i31, .imm = .none },
-                0x1d => .{ .op = .i31_get_s, .imm = .none },
-                0x1e => .{ .op = .i31_get_u, .imm = .none },
-                0x1a => .{ .op = .any_convert_extern, .imm = .none },
-                0x1b => .{ .op = .extern_convert_any, .imm = .none },
-                else => return error.UnsupportedOpcode,
-            };
-            try list.append(a, instr);
-            continue;
-        }
-        if (b0 == 0xfc) {
-            // 0xFC-prefixed op: a LEB sub-opcode picks the internal Op tag.
-            const imm: Instr = switch (try r.readVarU32()) {
-                // Saturating truncation — no immediates.
-                0x00 => .{ .op = .i32_trunc_sat_f32_s, .imm = .none },
-                0x01 => .{ .op = .i32_trunc_sat_f32_u, .imm = .none },
-                0x02 => .{ .op = .i32_trunc_sat_f64_s, .imm = .none },
-                0x03 => .{ .op = .i32_trunc_sat_f64_u, .imm = .none },
-                0x04 => .{ .op = .i64_trunc_sat_f32_s, .imm = .none },
-                0x05 => .{ .op = .i64_trunc_sat_f32_u, .imm = .none },
-                0x06 => .{ .op = .i64_trunc_sat_f64_s, .imm = .none },
-                0x07 => .{ .op = .i64_trunc_sat_f64_u, .imm = .none },
-                // Bulk memory (multi-memory: each carries a memory index — a
-                // varu32 that reads 0 for the single-memory case).
-                0x08 => blk: {
-                    const d = try r.readVarU32();
-                    const m = try r.readVarU32(); // target memory index
-                    break :blk .{ .op = .memory_init, .imm = .{ .mem_init = .{ .data = d, .mem = m } } };
-                },
-                0x09 => .{ .op = .data_drop, .imm = .{ .data = try r.readVarU32() } },
-                0x0a => blk: {
-                    const dst = try r.readVarU32(); // dst memory index
-                    const src = try r.readVarU32(); // src memory index
-                    break :blk .{ .op = .memory_copy, .imm = .{ .mem_copy = .{ .dst = dst, .src = src } } };
-                },
-                0x0b => .{ .op = .memory_fill, .imm = .{ .mem_index = try r.readVarU32() } },
-                0x0c => .{ .op = .table_init, .imm = .{ .table_init = .{ .elem = try r.readVarU32(), .table = try r.readVarU32() } } },
-                0x0d => .{ .op = .elem_drop, .imm = .{ .elem = try r.readVarU32() } },
-                0x0e => .{ .op = .table_copy, .imm = .{ .table_copy = .{ .dst = try r.readVarU32(), .src = try r.readVarU32() } } },
-                0x0f => .{ .op = .table_grow, .imm = .{ .table = try r.readVarU32() } },
-                0x10 => .{ .op = .table_size, .imm = .{ .table = try r.readVarU32() } },
-                0x11 => .{ .op = .table_fill, .imm = .{ .table = try r.readVarU32() } },
-                // Wide arithmetic — no immediates. `readVarU32` already accepts the OVERLONG
-                // encodings `wide-arithmetic.wast` insists on, which is where these four numbers
-                // came from in the first place.
-                0x13 => .{ .op = .i64_add128, .imm = .none },
-                0x14 => .{ .op = .i64_sub128, .imm = .none },
-                0x15 => .{ .op = .i64_mul_wide_s, .imm = .none },
-                0x16 => .{ .op = .i64_mul_wide_u, .imm = .none },
-                else => return error.UnsupportedOpcode,
-            };
-            try list.append(a, imm);
-            continue;
-        }
-        if (b0 == 0xfd) {
-            // 0xFD-prefixed fixed-width SIMD (v128): a LEB sub-opcode + immediate.
-            try list.append(a, try decodeSimd(&r, try r.readVarU32()));
-            continue;
-        }
-        if (b0 == 0xfe) {
-            // 0xFE-prefixed atomics (threads proposal): a LEB sub-opcode + memarg
-            // (or a reserved byte for `atomic.fence`).
-            try list.append(a, try decodeAtomic(&r, try r.readVarU32()));
-            continue;
-        }
-        // `0xc5..0xcf` and `0xd7..0xfa` are wazmrt's INTERNAL tags for ops whose
-        // real wire form is `0xFB`/`0xFC` + a LEB sub-opcode (handled above). A raw
-        // byte in either range is not a valid single-byte wasm opcode, so accepting
-        // one executed a non-standard encoding as if it were e.g. `table.grow`.
-        //
-        // ⚠️ TWO ranges, not one — `0xd0..0xd6` (`ref.null` … `br_on_non_null`) are
-        // REAL single-byte opcodes sitting between them. Only `0xd7..0xfa` was
-        // guarded until R3 (2026-08-13), which left the eight saturating-truncation
-        // tags `0xc5..0xcc` open: `immediateKind` classifies `0x45...0xcc` as
-        // `.none`, so a raw `0xC5` byte — not a wasm opcode at all — decoded and
-        // executed as `i32.trunc_sat_f32_s`. Same accept-invalid the original guard
-        // was written to close; it just stopped short of tags that already existed.
-        // `0xcd..0xcf` are R3's `array.copy`/`array.init_data`/`array.init_elem`.
-        //
-        // The pre-existing guard rejected by *immediate kind*, which catches only
-        // the tags whose kind is unreachable from any real single-byte op — it
-        // could never catch `0xe3–0xe5` (`.table`) or `0xed`/`0xf0–0xf2`
-        // (`.none`), whose kinds are legitimately reachable. A range check is the
-        // property that actually holds. (`0xd0–0xd6` are real ops; `0xfb–0xfd`
-        // are prefixes consumed above, and both sit outside this range.)
-        // THREE ranges now: R10 put the extern↔any bridge in the unassigned
-        // `0x16`/`0x17` slots, the only pair left outside the two blocks below.
-        // Their `immediateKind` is `.none`, which is reachable from real ops, so
-        // without this arm a raw `0x16` byte would decode and EXECUTE as
-        // `extern.convert_any` — the accept-invalid R3 closed for `0xc5..0xcc`.
-        // 🔑 **THIS CONDITION IS FROZEN — it lists the tags that predate the D4
-        // widening, and no tag added after it can ever need an entry.** `Op` is
-        // `enum(u16)` with every new internal tag at `0x100`+, and `b0` is a
-        // BYTE, so `@enumFromInt(b0)` below cannot name one: the whole class of
-        // bug this guard exists for is closed by construction rather than by
-        // enumeration. It has been got wrong three times (R3's `0xc5..0xcc`,
-        // R10's `0x16`/`0x17`, and a fourth arm D3 added then removed once an
-        // inversion showed the immediate-kind switch already covered it).
-        // **Adding a tag below `0x100` re-opens it. Do not.**
-        if (b0 == 0x16 or b0 == 0x17 or
-            (b0 >= 0xc5 and b0 <= 0xcf) or (b0 >= 0xd7 and b0 <= 0xfa)) return error.UnsupportedOpcode;
-        // ⚠️ `0xFF` gets its OWN error, and the distinction is not cosmetic. Everything the guard
-        // above refuses is *unassigned today*; `0xFF` is reserved by the spec **forever**, so it
-        // is the one byte where "not an opcode" cannot also mean "wazmrt is behind". See
-        // `types.DecodeError.IllegalOpcode` — it is off `wast.isOurLimitation` for that reason
-        // and `UnsupportedOpcode` must stay on it.
-        if (b0 == 0xff) return error.IllegalOpcode;
-        const op: Op = @enumFromInt(b0);
-        const imm: Imm = switch (immediateKind(op)) {
-            .none => .none,
-            .block_type => .{ .block_type = try readBlockType(&r) },
-            .label => .{ .label = try r.readVarU32() },
-            .br_table => blk: {
-                const n = try r.readVarU32(); // entries run until one finds the data's end
-                const labels = try a.alloc(u32, r.vecCap(n));
-                for (0..n) |vi| {
-                    if (vi == labels.len) return r.eofHere();
-                    labels[vi] = try r.readVarU32();
-                }
-                break :blk .{ .br_table = .{ .labels = labels, .default = try r.readVarU32() } };
-            },
-            .func => .{ .func = try r.readVarU32() },
-            .call_indirect => blk: {
-                const ti = try r.readVarU32();
-                const at = r.pos;
-                const tb = try r.readVarU32();
-                // Minimal LEB length for `tb`: one byte per 7 bits, at least one.
-                var minimal: usize = 1;
-                var v = tb >> 7;
-                while (v != 0) : (v >>= 7) minimal += 1;
-                break :blk .{ .call_indirect = .{ .type_index = ti, .table = tb, .table_overlong = r.pos - at > minimal } };
-            },
-            .local => .{ .local = try r.readVarU32() },
-            .global => .{ .global = try r.readVarU32() },
-            .table => .{ .table = try r.readVarU32() },
-            .mem => .{ .mem = try readMemArg(&r) },
-            // `.mem_reserved` (raw byte 0xDA) is rejected below: it is the internal
-            // tag for `memory.fill`, which only decodes via `0xFC 0x0B` (→ `.mem_index`).
-            // Accepting the raw byte here built the WRONG union variant.
-            .mem_index => blk: { // memory.size / memory.grow
-                const at = r.pos;
-                const mi = try r.readVarU32();
-                break :blk .{ .mem_sized = .{ .index = mi, .overlong = r.pos - at > lebLenU32(mi) } };
-            },
-            .i32c => .{ .i32 = try r.readVarI32() },
-            .i64c => .{ .i64 = try r.readVarI64() },
-            .f32c => .{ .f32 = try r.readF32Bits() },
-            .f64c => .{ .f64 = try r.readF64Bits() },
-            .select_types => blk: {
-                const n = try r.readVarU32(); // entries run until one finds the data's end
-                const tys = try a.alloc(SelectType, r.vecCap(n));
-                for (0..n) |vi| {
-                    if (vi == tys.len) return r.eofHere();
-                    const t = &tys[vi];
-                    // ⚠️ **The MULTI-BYTE valtypes first, exactly as `readBlockType` does.**
-                    // `(ref null ht)` = `0x63 ht` and `(ref ht)` = `0x64 ht`; reading one byte and
-                    // stopping left the heap type in the stream and answered `UnsupportedOpcode`
-                    // for a VALID module. `0x63`/`0x64` are unambiguous here because no
-                    // single-byte valtype uses either code.
-                    const first = try r.peekByte();
-                    if (first == 0x63 or first == 0x64) {
-                        _ = try r.readByte();
-                        const he = try readHeapTypeExact(&r);
-                        t.* = .{ .ref = .{ .nullable = first == 0x63, .heap = he.heap, .exact = he.exact } };
-                        continue;
-                    }
-                    // #6: reject an unknown value-type byte rather than silently building a bogus
-                    // `ValType`. Every remaining form IS one byte, so `isValid` is exactly the
-                    // abstract/numeric set here.
-                    const v: types.ValType = @enumFromInt(try r.readByte());
-                    if (!v.isValid()) return error.UnsupportedOpcode;
-                    t.* = .{ .value = v };
-                }
-                break :blk .{ .select_types = tys };
-            },
-            .ref_type => blk: {
-                const ht = try readHeapTypeExact(&r);
-                break :blk .{ .ref_type = .{ .nullable = true, .heap = ht.heap, .exact = ht.exact } };
-            },
-            .tag => .{ .tag = try r.readVarU32() },
-            .try_table => try readTryTable(&r, a),
-            // These are `0xFC`-prefixed ops decoded via the interception above;
-            // reaching here means a raw synthetic-tag byte, which is malformed.
-            // 0xFB/0xFC-prefixed ops are decoded via the prefix interceptions
-            // above; reaching here means a raw synthetic-tag byte (malformed).
-            .elem, .data, .data_init, .mem_copy, .mem_reserved, .table_init, .table_copy, .gc_type, .gc_field, .gc_type_n, .gc_data, .gc_elem, .gc_array_copy, .ref_cast, .br_cast => return error.UnsupportedOpcode,
-            .unsupported => return error.UnsupportedOpcode,
-        };
-        try list.append(a, .{ .op = op, .imm = imm });
+        try list.append(a, try decodeInstr(a, &r));
     }
     return list.toOwnedSlice(a);
 }
+
+/// Decode ONE instruction at `r` (its opcode byte and immediates). `decodeBodyImpl` calls it per
+/// instruction; `Module` calls it on a constant expression up to its first `end`, as wasm-tools reads
+/// one while parsing (review round 7) — ONE decoder for both, where a separate skimmer had to agree with
+/// it on every immediate's length.
+/// The last unknown prefixed sub-opcode refused on this thread, for its words (`FailureSite.bodyDecodeWords`).
+threadlocal var unknown_sub: struct { prefix: u8 = 0, sub: u32 = 0 } = .{};
+
+pub fn lastUnknownSub() struct { prefix: u8, sub: u32 } {
+    return .{ .prefix = unknown_sub.prefix, .sub = unknown_sub.sub };
+}
+
+fn unknownSub(r: *Reader, prefix_at: usize, prefix: u8, sub: u32) DecodeError {
+    unknown_sub = .{ .prefix = prefix, .sub = sub };
+    r.mark = prefix_at;
+    return error.UnknownSubopcode;
+}
+
+pub fn decodeInstr(a: std.mem.Allocator, r: *Reader) (DecodeError || std.mem.Allocator.Error)!Instr {
+    const b0 = try r.readByte();
+    const prefix_at = r.pos - 1; // an unknown sub-opcode is named HERE, at its prefix (wasm-tools)
+    if (b0 == 0xfb) {
+        // 0xFB-prefixed GC op: a LEB sub-opcode picks the internal Op tag,
+        // then its immediates (a type index, a type+field, or a type+count).
+        const sub = try r.readVarU32();
+        const instr: Instr = switch (sub) {
+            0x00 => .{ .op = .struct_new, .imm = .{ .gc_type = try r.readVarU32() } },
+            0x01 => .{ .op = .struct_new_default, .imm = .{ .gc_type = try r.readVarU32() } },
+            0x20 => .{ .op = .struct_new_desc, .imm = .{ .gc_type = try r.readVarU32() } },
+            0x21 => .{ .op = .struct_new_default_desc, .imm = .{ .gc_type = try r.readVarU32() } },
+            0x22 => .{ .op = .ref_get_desc, .imm = .{ .gc_type = try r.readVarU32() } },
+            0x02 => .{ .op = .struct_get, .imm = try readGcField(r) },
+            0x03 => .{ .op = .struct_get_s, .imm = try readGcField(r) },
+            0x04 => .{ .op = .struct_get_u, .imm = try readGcField(r) },
+            0x05 => .{ .op = .struct_set, .imm = try readGcField(r) },
+            0x06 => .{ .op = .array_new, .imm = .{ .gc_type = try r.readVarU32() } },
+            0x07 => .{ .op = .array_new_default, .imm = .{ .gc_type = try r.readVarU32() } },
+            0x08 => .{ .op = .array_new_fixed, .imm = .{ .gc_type_n = .{ .type_index = try r.readVarU32(), .n = try r.readVarU32() } } },
+            0x09 => .{ .op = .array_new_data, .imm = .{ .gc_data = .{ .type_index = try r.readVarU32(), .data = try r.readVarU32() } } },
+            0x0a => .{ .op = .array_new_elem, .imm = .{ .gc_elem = .{ .type_index = try r.readVarU32(), .elem = try r.readVarU32() } } },
+            0x10 => .{ .op = .array_fill, .imm = .{ .gc_type = try r.readVarU32() } },
+            0x11 => .{ .op = .array_copy, .imm = .{ .gc_array_copy = .{ .dst = try r.readVarU32(), .src = try r.readVarU32() } } },
+            0x12 => .{ .op = .array_init_data, .imm = .{ .gc_data = .{ .type_index = try r.readVarU32(), .data = try r.readVarU32() } } },
+            0x13 => .{ .op = .array_init_elem, .imm = .{ .gc_elem = .{ .type_index = try r.readVarU32(), .elem = try r.readVarU32() } } },
+            0x0b => .{ .op = .array_get, .imm = .{ .gc_type = try r.readVarU32() } },
+            0x0c => .{ .op = .array_get_s, .imm = .{ .gc_type = try r.readVarU32() } },
+            0x0d => .{ .op = .array_get_u, .imm = .{ .gc_type = try r.readVarU32() } },
+            0x0e => .{ .op = .array_set, .imm = .{ .gc_type = try r.readVarU32() } },
+            0x0f => .{ .op = .array_len, .imm = .none },
+            0x14 => .{ .op = .ref_test, .imm = .{ .ref_cast = try readRefTypeExact(r, false) } },
+            0x15 => .{ .op = .ref_test, .imm = .{ .ref_cast = try readRefTypeExact(r, true) } },
+            0x16 => .{ .op = .ref_cast, .imm = .{ .ref_cast = try readRefTypeExact(r, false) } },
+            0x17 => .{ .op = .ref_cast, .imm = .{ .ref_cast = try readRefTypeExact(r, true) } },
+            0x18 => .{ .op = .br_on_cast, .imm = try readBrCast(r) },
+            0x19 => .{ .op = .br_on_cast_fail, .imm = try readBrCast(r) },
+            // custom-descriptors (D4). The `_desc_eq` casts mirror their plain
+            // twins byte for byte and add a DESCRIPTOR operand on the stack —
+            // nothing extra in the immediate, so the readers are shared.
+            0x23 => .{ .op = .ref_cast_desc_eq, .imm = .{ .ref_cast = try readRefTypeExact(r, false) } },
+            0x24 => .{ .op = .ref_cast_desc_eq, .imm = .{ .ref_cast = try readRefTypeExact(r, true) } },
+            0x25 => .{ .op = .br_on_cast_desc_eq, .imm = try readBrCast(r) },
+            0x26 => .{ .op = .br_on_cast_desc_eq_fail, .imm = try readBrCast(r) },
+            0x1c => .{ .op = .ref_i31, .imm = .none },
+            0x1d => .{ .op = .i31_get_s, .imm = .none },
+            0x1e => .{ .op = .i31_get_u, .imm = .none },
+            0x1a => .{ .op = .any_convert_extern, .imm = .none },
+            0x1b => .{ .op = .extern_convert_any, .imm = .none },
+            else => return unknownSub(r, prefix_at, 0xfb, sub),
+        };
+        return instr;
+    }
+    if (b0 == 0xfc) {
+        // 0xFC-prefixed op: a LEB sub-opcode picks the internal Op tag.
+        const sub = try r.readVarU32();
+        const imm: Instr = switch (sub) {
+            // Saturating truncation — no immediates.
+            0x00 => .{ .op = .i32_trunc_sat_f32_s, .imm = .none },
+            0x01 => .{ .op = .i32_trunc_sat_f32_u, .imm = .none },
+            0x02 => .{ .op = .i32_trunc_sat_f64_s, .imm = .none },
+            0x03 => .{ .op = .i32_trunc_sat_f64_u, .imm = .none },
+            0x04 => .{ .op = .i64_trunc_sat_f32_s, .imm = .none },
+            0x05 => .{ .op = .i64_trunc_sat_f32_u, .imm = .none },
+            0x06 => .{ .op = .i64_trunc_sat_f64_s, .imm = .none },
+            0x07 => .{ .op = .i64_trunc_sat_f64_u, .imm = .none },
+            // Bulk memory (multi-memory: each carries a memory index — a
+            // varu32 that reads 0 for the single-memory case).
+            0x08 => blk: {
+                const d = try r.readVarU32();
+                const m = try r.readVarU32(); // target memory index
+                break :blk .{ .op = .memory_init, .imm = .{ .mem_init = .{ .data = d, .mem = m } } };
+            },
+            0x09 => .{ .op = .data_drop, .imm = .{ .data = try r.readVarU32() } },
+            0x0a => blk: {
+                const dst = try r.readVarU32(); // dst memory index
+                const src = try r.readVarU32(); // src memory index
+                break :blk .{ .op = .memory_copy, .imm = .{ .mem_copy = .{ .dst = dst, .src = src } } };
+            },
+            0x0b => .{ .op = .memory_fill, .imm = .{ .mem_index = try r.readVarU32() } },
+            0x0c => .{ .op = .table_init, .imm = .{ .table_init = .{ .elem = try r.readVarU32(), .table = try r.readVarU32() } } },
+            0x0d => .{ .op = .elem_drop, .imm = .{ .elem = try r.readVarU32() } },
+            0x0e => .{ .op = .table_copy, .imm = .{ .table_copy = .{ .dst = try r.readVarU32(), .src = try r.readVarU32() } } },
+            0x0f => .{ .op = .table_grow, .imm = .{ .table = try r.readVarU32() } },
+            0x10 => .{ .op = .table_size, .imm = .{ .table = try r.readVarU32() } },
+            0x11 => .{ .op = .table_fill, .imm = .{ .table = try r.readVarU32() } },
+            // Wide arithmetic — no immediates. `readVarU32` already accepts the OVERLONG
+            // encodings `wide-arithmetic.wast` insists on, which is where these four numbers
+            // came from in the first place.
+            0x13 => .{ .op = .i64_add128, .imm = .none },
+            0x14 => .{ .op = .i64_sub128, .imm = .none },
+            0x15 => .{ .op = .i64_mul_wide_s, .imm = .none },
+            0x16 => .{ .op = .i64_mul_wide_u, .imm = .none },
+            else => return unknownSub(r, prefix_at, 0xfc, sub),
+        };
+        return imm;
+    }
+    if (b0 == 0xfd) {
+        // 0xFD-prefixed fixed-width SIMD (v128): a LEB sub-opcode + immediate.
+        const sub = try r.readVarU32();
+        return decodeSimd(r, sub) catch |e| if (e == error.UnsupportedOpcode) unknownSub(r, prefix_at, 0xfd, sub) else e;
+    }
+    if (b0 == 0xfe) {
+        // 0xFE-prefixed atomics (threads proposal): a LEB sub-opcode + memarg
+        // (or a reserved byte for `atomic.fence`).
+        const sub = try r.readVarU32();
+        return decodeAtomic(r, sub) catch |e| if (e == error.UnsupportedOpcode) unknownSub(r, prefix_at, 0xfe, sub) else e;
+    }
+    // `0xc5..0xcf` and `0xd7..0xfa` are wazmrt's INTERNAL tags for ops whose
+    // real wire form is `0xFB`/`0xFC` + a LEB sub-opcode (handled above). A raw
+    // byte in either range is not a valid single-byte wasm opcode, so accepting
+    // one executed a non-standard encoding as if it were e.g. `table.grow`.
+    //
+    // ⚠️ TWO ranges, not one — `0xd0..0xd6` (`ref.null` … `br_on_non_null`) are
+    // REAL single-byte opcodes sitting between them. Only `0xd7..0xfa` was
+    // guarded until R3 (2026-08-13), which left the eight saturating-truncation
+    // tags `0xc5..0xcc` open: `immediateKind` classifies `0x45...0xcc` as
+    // `.none`, so a raw `0xC5` byte — not a wasm opcode at all — decoded and
+    // executed as `i32.trunc_sat_f32_s`. Same accept-invalid the original guard
+    // was written to close; it just stopped short of tags that already existed.
+    // `0xcd..0xcf` are R3's `array.copy`/`array.init_data`/`array.init_elem`.
+    //
+    // The pre-existing guard rejected by *immediate kind*, which catches only
+    // the tags whose kind is unreachable from any real single-byte op — it
+    // could never catch `0xe3–0xe5` (`.table`) or `0xed`/`0xf0–0xf2`
+    // (`.none`), whose kinds are legitimately reachable. A range check is the
+    // property that actually holds. (`0xd0–0xd6` are real ops; `0xfb–0xfd`
+    // are prefixes consumed above, and both sit outside this range.)
+    // THREE ranges now: R10 put the extern↔any bridge in the unassigned
+    // `0x16`/`0x17` slots, the only pair left outside the two blocks below.
+    // Their `immediateKind` is `.none`, which is reachable from real ops, so
+    // without this arm a raw `0x16` byte would decode and EXECUTE as
+    // `extern.convert_any` — the accept-invalid R3 closed for `0xc5..0xcc`.
+    // 🔑 **THIS CONDITION IS FROZEN — it lists the tags that predate the D4
+    // widening, and no tag added after it can ever need an entry.** `Op` is
+    // `enum(u16)` with every new internal tag at `0x100`+, and `b0` is a
+    // BYTE, so `@enumFromInt(b0)` below cannot name one: the whole class of
+    // bug this guard exists for is closed by construction rather than by
+    // enumeration. It has been got wrong three times (R3's `0xc5..0xcc`,
+    // R10's `0x16`/`0x17`, and a fourth arm D3 added then removed once an
+    // inversion showed the immediate-kind switch already covered it).
+    // **Adding a tag below `0x100` re-opens it. Do not.**
+    //
+    // 🔒 **Which error (owner, 2026-12-02: "Illegal except 0xe0–e6").** MEASURED with wasm-tools 1.263, every
+    // proposal on: of these 48 bytes it knows exactly seven, 0xE0–0xE6 — stack-switching's instructions,
+    // which wazmrt does not implement (owner, 2026-09-21: "off the table"). Those stay `UnsupportedOpcode`:
+    // there wazmrt IS the incomplete party. The other 41 are no instruction in any proposal wasm-tools
+    // knows: `IllegalOpcode`, a definite "malformed" (`binary.wast`'s `0xF3` in an element expression,
+    // decoded while parsing since review round 7, scored a SKIP as `UnsupportedOpcode`). ⚠️ If a new
+    // proposal ever assigns one of them, this split must be re-measured.
+    if (b0 >= 0xe0 and b0 <= 0xe6) return error.UnsupportedOpcode;
+    if (b0 == 0x16 or b0 == 0x17 or
+        (b0 >= 0xc5 and b0 <= 0xcf) or (b0 >= 0xd7 and b0 <= 0xfa)) return error.IllegalOpcode;
+    // ⚠️ `0xFF` is reserved by the spec **forever**; it was the first byte to get `IllegalOpcode` (see
+    // `types.DecodeError.IllegalOpcode` — it is off `wast.isOurLimitation`, and `UnsupportedOpcode` must
+    // stay on it). Since 2026-12-02 the measured no-proposal bytes above share it.
+    if (b0 == 0xff) return error.IllegalOpcode;
+    const op: Op = @enumFromInt(b0);
+    const imm: Imm = switch (immediateKind(op)) {
+        .none => .none,
+        .block_type => .{ .block_type = try readBlockType(r) },
+        .label => .{ .label = try r.readVarU32() },
+        .br_table => blk: {
+            const n = try r.readVarU32(); // entries run until one finds the data's end
+            const labels = try a.alloc(u32, r.vecCap(n));
+            for (0..n) |vi| {
+                if (vi == labels.len) return r.eofHere();
+                labels[vi] = try r.readVarU32();
+            }
+            break :blk .{ .br_table = .{ .labels = labels, .default = try r.readVarU32() } };
+        },
+        .func => .{ .func = try r.readVarU32() },
+        .call_indirect => blk: {
+            const ti = try r.readVarU32();
+            const at = r.pos;
+            const tb = try r.readVarU32();
+            // Minimal LEB length for `tb`: one byte per 7 bits, at least one.
+            var minimal: usize = 1;
+            var v = tb >> 7;
+            while (v != 0) : (v >>= 7) minimal += 1;
+            break :blk .{ .call_indirect = .{ .type_index = ti, .table = tb, .table_overlong = r.pos - at > minimal } };
+        },
+        .local => .{ .local = try r.readVarU32() },
+        .global => .{ .global = try r.readVarU32() },
+        .table => .{ .table = try r.readVarU32() },
+        .mem => .{ .mem = try readMemArg(r) },
+        // `.mem_reserved` (raw byte 0xDA) is rejected below: it is the internal
+        // tag for `memory.fill`, which only decodes via `0xFC 0x0B` (→ `.mem_index`).
+        // Accepting the raw byte here built the WRONG union variant.
+        .mem_index => blk: { // memory.size / memory.grow
+            const at = r.pos;
+            const mi = try r.readVarU32();
+            break :blk .{ .mem_sized = .{ .index = mi, .overlong = r.pos - at > lebLenU32(mi) } };
+        },
+        .i32c => .{ .i32 = try r.readVarI32() },
+        .i64c => .{ .i64 = try r.readVarI64() },
+        .f32c => .{ .f32 = try r.readF32Bits() },
+        .f64c => .{ .f64 = try r.readF64Bits() },
+        .select_types => blk: {
+            const n = try r.readVarU32(); // entries run until one finds the data's end
+            const tys = try a.alloc(SelectType, r.vecCap(n));
+            for (0..n) |vi| {
+                if (vi == tys.len) return r.eofHere();
+                const t = &tys[vi];
+                // ⚠️ **The MULTI-BYTE valtypes first, exactly as `readBlockType` does.**
+                // `(ref null ht)` = `0x63 ht` and `(ref ht)` = `0x64 ht`; reading one byte and
+                // stopping left the heap type in the stream and answered `UnsupportedOpcode`
+                // for a VALID module. `0x63`/`0x64` are unambiguous here because no
+                // single-byte valtype uses either code.
+                const first = try r.peekByte();
+                if (first == 0x63 or first == 0x64) {
+                    _ = try r.readByte();
+                    const he = try readValHeapTypeExact(r);
+                    t.* = .{ .ref = .{ .nullable = first == 0x63, .heap = he.heap, .exact = he.exact } };
+                    continue;
+                }
+                // #6: reject an unknown value-type byte rather than silently building a bogus
+                // `ValType`.
+                //
+                // 🚨 **`isValid` was the wrong question (review round 7, found by the feature-gate
+                // sweep; pre-existing).** It asks whether a byte is one of wazmrt's INTERNAL
+                // `ValType` tags, and 0x54–0x67 are internal tags for the NON-NULL reference types,
+                // which have no one-byte encoding. So `select (result <0x58>)` was ACCEPTED, under
+                // every feature list, where wasm-tools refuses it ("invalid value type", at the
+                // byte). Only the one-byte value types of the binary format pass: 0x69–0x74 and
+                // 0x7b–0x7f, the set `Module.isShorthandValType` holds for the type section.
+                const b = try r.readByte();
+                const one_byte = (b >= 0x69 and b <= 0x74) or (b >= 0x7b and b <= 0x7f);
+                if (!one_byte) return error.BadValType;
+                const v: types.ValType = @enumFromInt(b);
+                t.* = .{ .value = v };
+            }
+            break :blk .{ .select_types = tys };
+        },
+        .ref_type => blk: {
+            const ht = try readHeapTypeExact(r);
+            break :blk .{ .ref_type = .{ .nullable = true, .heap = ht.heap, .exact = ht.exact } };
+        },
+        .tag => .{ .tag = try r.readVarU32() },
+        .try_table => try readTryTable(r, a),
+        // These are `0xFC`-prefixed ops decoded via the interception above;
+        // reaching here means a raw synthetic-tag byte, which is malformed.
+        // 0xFB/0xFC-prefixed ops are decoded via the prefix interceptions
+        // above; reaching here means a raw synthetic-tag byte (malformed).
+        .elem, .data, .data_init, .mem_copy, .mem_reserved, .table_init, .table_copy, .gc_type, .gc_field, .gc_type_n, .gc_data, .gc_elem, .gc_array_copy, .ref_cast, .br_cast => return error.UnsupportedOpcode,
+        .unsupported => return error.UnsupportedOpcode,
+    };
+    return .{ .op = op, .imm = imm };
+}
+
 
 // --- Tests -----------------------------------------------------------------
 
@@ -1568,18 +1645,21 @@ test "rejects a block type index outside the s33 range" {
     // higher bits don't sign-extend it — 2^32 is out of the s33 range [-2^32,2^32-1]
     // (bit 32 is the sign). `readVarS33` rejects it as malformed, not a huge index.
     const body = [_]u8{ 0x02, 0x80, 0x80, 0x80, 0x80, 0x10 };
-    try std.testing.expectError(error.LebOverflow, decodeBody(std.testing.allocator, &body));
+    try std.testing.expectError(error.LebOverflowS33, decodeBody(std.testing.allocator, &body));
     // An over-long (>5-byte) s33 encoding of a small index is also rejected.
     const overlong = [_]u8{ 0x02, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00 };
-    try std.testing.expectError(error.LebOverflow, decodeBody(std.testing.allocator, &overlong));
+    try std.testing.expectError(error.LebOverflowS33, decodeBody(std.testing.allocator, &overlong));
 }
 
 test "#6: select_t rejects an invalid value-type byte at decode" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // select_t (0x1c), 1 result type, 0x50 — not a value type → rejected.
-    try std.testing.expectError(error.UnsupportedOpcode, decodeBody(a, &[_]u8{ 0x1c, 0x01, 0x50 }));
+    // select_t (0x1c), 1 result type, 0x50 — not a value type → rejected, as "invalid value type"
+    // (`BadValType` since review round 7; it was `UnsupportedOpcode`).
+    try std.testing.expectError(error.BadValType, decodeBody(a, &[_]u8{ 0x1c, 0x01, 0x50 }));
+    // ...and 0x58, an internal non-null tag `ValType.isValid` accepted (it decoded): refused too.
+    try std.testing.expectError(error.BadValType, decodeBody(a, &[_]u8{ 0x1c, 0x01, 0x58 }));
     // A valid typed select (i32 = 0x7f) still decodes.
     const ok = try decodeBody(a, &[_]u8{ 0x1c, 0x01, 0x7f, 0x0b });
     try std.testing.expectEqual(Op.select_t, ok[0].op);
@@ -1667,7 +1747,11 @@ test "rejects raw internal-tag bytes that are not real single-byte opcodes" {
     };
     for (tags) |b| {
         const body = [_]u8{b};
-        try std.testing.expectError(error.UnsupportedOpcode, decodeBody(std.testing.allocator, &body));
+        // Refused either way; WHICH error since 2026-12-02 (owner): stack-switching's 0xE0–0xE6, and the
+        // bytes refused through `immediateKind` (0x1d / 0x1e / 0x27), stay `UnsupportedOpcode`; every other
+        // guard byte is defined by no proposal (measured, wasm-tools 1.263) and is `IllegalOpcode`.
+        const ours = (b >= 0xe0 and b <= 0xe6) or b == 0x1d or b == 0x1e or b == 0x27;
+        try std.testing.expectError(if (ours) error.UnsupportedOpcode else error.IllegalOpcode, decodeBody(std.testing.allocator, &body));
     }
 
     // The real single-byte ops BETWEEN the two tag ranges must still decode —
@@ -1786,7 +1870,7 @@ fn decoderKnows(a: std.mem.Allocator, opcode_bytes: []const u8) bool {
     @memcpy(body[0..opcode_bytes.len], opcode_bytes);
     body[opcode_bytes.len + 24] = 0x0b;
     _ = decodeBody(a, body[0 .. opcode_bytes.len + 25]) catch |e| return switch (e) {
-        error.IllegalOpcode, error.UnsupportedOpcode => false,
+        error.IllegalOpcode, error.UnsupportedOpcode, error.UnknownSubopcode => false, // UnknownSubopcode: review round 7
         else => true,
     };
     return true;

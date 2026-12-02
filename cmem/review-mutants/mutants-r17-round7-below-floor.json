@@ -1,0 +1,130 @@
+[
+  [
+    "stdio-not-judged",
+    "src/stdio.zig",
+    "    if (builtin.os.tag == .windows) out.flags.nonblocking = isAsynchronous(f.handle);",
+    "    _ = &out;"
+  ],
+  [
+    "f1-heap-limit-main",
+    "src/Module.zig",
+    "        if (ht >= type_index_limit) return refuseAfter(r, error.TypeIndexTooLarge); // review round 7, F1\n",
+    ""
+  ],
+  [
+    "f1-heap-limit-prescan",
+    "src/Module.zig",
+    "    if (ht >= type_index_limit) return refuseAfter(r, error.TypeIndexTooLarge); // as the main pass (F1)\n",
+    ""
+  ],
+  [
+    "f1-super-limit-both",
+    "src/Module.zig",
+    "            if (super.? >= type_index_limit) return refuseAfter(r, error.TypeIndexTooLarge); // F1\n",
+    "",
+    "            if (try r.readVarU32() >= type_index_limit) return refuseAfter(r, error.TypeIndexTooLarge);",
+    "            _ = try r.readVarU32();"
+  ],
+  [
+    "f1-body-limit",
+    "src/opcode.zig",
+    "    if (v < 1 << 20) return;\n    r.mark = r.pos;\n    return error.TypeIndexTooLarge;",
+    "    _ = r;\n    _ = v;"
+  ],
+  [
+    "f2-prescan-heap-code",
+    "src/Module.zig",
+    "    if (ht < 0 and !isAbstractHeapCode(ht)) return error.BadHeapType;",
+    ""
+  ],
+  [
+    "f3-no-entry-defer",
+    "src/Module.zig",
+    "                if (entry_defer) {",
+    "                if (false) {"
+  ],
+  [
+    "f3-elem-not-closed",
+    "src/Module.zig",
+    "        try closeEntry(d, seg_at);\n",
+    ""
+  ],
+  [
+    "f3-shared-flag-first",
+    "src/Module.zig",
+    "    if (e == error.MalformedFlag and entry_unknown != null and r.pos >= 1 and r.bytes[r.pos - 1] <= 0x03) {",
+    "    if (e == error.MalformedFlag and entry_unknown != null and r.pos >= 1 and r.bytes[r.pos - 1] <= 0x03 and false) {"
+  ],
+  [
+    "f3-import-kind-not-noted",
+    "src/Module.zig",
+    "    if (e == error.MalformedFlag or e == error.BadHeapType or e == error.BadValType) return noteWith(d, .import_kind, @intFromEnum(kind), e);",
+    "    _ = d;\n    _ = kind;"
+  ],
+  [
+    "f3-refonly-no-kind",
+    "src/Module.zig",
+    "        (dg.section == .import and dg.what == .import_kind and dg.value == 0x01) or\n",
+    ""
+  ],
+  [
+    "f5-table-flag-late",
+    "src/Module.zig",
+    "    if (!allow_page_size and flag & 0x08 != 0) return error.MalformedFlag;",
+    "    if (!allow_page_size and flag & 0x08 != 0 and false) return error.MalformedFlag;"
+  ],
+  [
+    "f6-limit-first",
+    "src/Module.zig",
+    "        const entry_size = try r.readVarU32();\n        if (entry_size > r.remaining()) {",
+    "        const entry_size = try r.readVarU32();\n        if (entry_size > decode_limits.function_body_bytes) return refuseAfter(r, error.FunctionBodyTooLarge);\n        if (entry_size > r.remaining()) {"
+  ],
+  [
+    "f7-heap-as-heap",
+    "src/opcode.zig",
+    "    const he = readHeapTypeExact(r) catch |e| return if (e == error.BadHeapType) error.BadValType else e;",
+    "    const he = try readHeapTypeExact(r);"
+  ],
+  [
+    "bt-negative-index-mark",
+    "src/opcode.zig",
+    "        if (v < 0) {\n            r.mark = r.pos;\n            return error.BadBlockType;",
+    "        if (v < 0) {\n            return error.BadBlockType;"
+  ],
+  [
+    "bt-one-byte-path",
+    "src/opcode.zig",
+    "    if (first < 0x40 or first > 0x7f) {",
+    "    if (first < 0x40) {"
+  ],
+  [
+    "bt-bad-code-words",
+    "src/opcode.zig",
+    "        else => error.BadValType,\n    };\n}",
+    "        else => error.UnsupportedOpcode,\n    };\n}"
+  ],
+  [
+    "gate-no-imm-types",
+    "src/features.zig",
+    "            requireImmTypes(fs, instr.imm, &found) catch return found;\n",
+    ""
+  ],
+  [
+    "gate-no-refnull",
+    "src/features.zig",
+    "        .ref_type => |rt| try requireRefType(fs, rt, found),",
+    "        .ref_type => {},"
+  ],
+  [
+    "gate-no-select",
+    "src/features.zig",
+    "        .select_types => |ts| for (ts) |t| switch (t) {\n            .value => |v| try requireValType(fs, v, found),",
+    "        .select_types => |ts| for (ts) |t| switch (t) {\n            .value => {},"
+  ],
+  [
+    "select-internal-tags",
+    "src/opcode.zig",
+    "                const one_byte = (b >= 0x69 and b <= 0x74) or (b >= 0x7b and b <= 0x7f);\n                if (!one_byte) return error.BadValType;",
+    "                if (!@as(types.ValType, @enumFromInt(b)).isValid()) return error.UnsupportedOpcode;"
+  ]
+]

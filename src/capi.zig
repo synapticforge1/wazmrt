@@ -1577,7 +1577,38 @@ const WasiState = if (!root.enable_wasi) struct {} else struct {
     err_writer: std.Io.File.Writer,
     discard_out: std.Io.Writer.Discarding,
     discard_err: std.Io.Writer.Discarding,
+    /// The process stdin, handed to the guest only when `inherit_stdin` was asked for (R8-H2).
+    in_reader: std.Io.File.Reader,
+
+    /// 🔒 **Push what the guest wrote out of the 4 KiB buffers (review round 8, R8-H1).** Nothing
+    /// flushed them: `Wasi` flushes only on a guest's `fd_sync`, and the CLI flushes at exit,
+    /// which a library never reaches — so through the C ABI a guest's short output (`"hi\n"`)
+    /// never appeared at all, and a long one lost its last partial buffer, with every call
+    /// reporting success. Called whenever guest code returns to the embedder: after the start
+    /// function and after each `wazmrt_func_call`, however it ended. A writer the embedder did
+    /// not inherit was never written (its guest writes go to the `Discarding` writers), so
+    /// flushing it is a no-op.
+    fn flush(self: *@This()) error{WriteFailed}!void {
+        try self.out_writer.interface.flush();
+        try self.err_writer.interface.flush();
+    }
 };
+
+/// `WasiState.flush` for every instance in `store` — a call can run guest code of several
+/// instances (one imports another's functions), and each has its own buffers. Every state is
+/// flushed even when one fails; the first failure is returned.
+fn flushStoreWasi(store: *Store) error{WriteFailed}!void {
+    if (comptime !root.enable_wasi) return;
+    var failed = false;
+    for (store.instances.items) |sl| if (sl.wasi) |w| w.flush() catch {
+        failed = true;
+    };
+    if (failed) return error.WriteFailed;
+}
+
+/// Test-only (review round 8, R8-H1 / R8-H2): files `initWasi` gives a guest in place of the process's
+/// stdin, stdout and stderr, so a test can read what reached them. Never set outside tests.
+var test_stdio: ?[3]std.Io.File = null;
 
 /// Build the WASI host for one instance. `sa` is the instance arena, so nothing here needs an
 /// explicit free beyond `Wasi.deinit` (which closes the preopened directories it owns).
@@ -1589,8 +1620,12 @@ fn initWasi(eng: *Engine, cfg: *const WasiConfig, sa: std.mem.Allocator) !*WasiS
     const ebuf = try sa.alloc(u8, 4096);
     st.discard_out = std.Io.Writer.Discarding.init(obuf);
     st.discard_err = std.Io.Writer.Discarding.init(ebuf);
-    st.out_writer = .init(.stdout(), io, obuf);
-    st.err_writer = .init(.stderr(), io, ebuf);
+    const std_in, const std_out, const std_err = (if (builtin.is_test) test_stdio else null) orelse
+        [3]std.Io.File{ root.stdio.stdin(), root.stdio.stdout(), root.stdio.stderr() };
+    st.out_writer = .init(std_out, io, obuf);
+    st.err_writer = .init(std_err, io, ebuf);
+    const ibuf = try sa.alloc(u8, 4096);
+    st.in_reader = .init(std_in, io, ibuf);
 
     // Not inheriting means DISCARD, not "write to a broken handle": a guest that prints when the
     // embedder asked for no stdout should be silent, not fail.
@@ -1599,6 +1634,9 @@ fn initWasi(eng: *Engine, cfg: *const WasiConfig, sa: std.mem.Allocator) !*WasiS
 
     st.wasi = try root.wasi.Wasi.init(sa, io, out_iface, err_iface);
     errdefer st.wasi.deinit();
+    // R8-H2: `inherit_stdin` was stored and copied but never reached the host, so a guest reading
+    // fd 0 always saw EOF. Not inheriting keeps that (`Wasi.stdin` null ⇒ EOF), as the header says.
+    if (cfg.inherit_stdin) st.wasi.stdin = &st.in_reader.interface;
 
     for (cfg.preopens.items) |p| {
         // 🔒 Read-write does NOT include planting symlinks unless explicitly granted.
@@ -1976,10 +2014,25 @@ export fn wazmrt_linker_instantiate(
 
     slot.inst.runStart() catch |err| {
         if (trap_out) |p| p.* = slot.takeTrap(err);
+        // What the start function wrote before it trapped is still the guest's output (R8-H1).
+        // The trap is the result reported; a failed flush cannot add to it.
+        if (comptime root.enable_wasi) if (slot.wasi) |w| {
+            w.flush() catch {};
+            // ⚠️ Was missing on this path and the next-but-one (review round 8): the instance was
+            // freed without `Wasi.deinit`, so its preopened directory handles stayed open.
+            w.wasi.deinit();
+        };
         slot.inst.deinit();
         slot.arena.deinit();
         alloc.destroy(slot);
         return null; // a trap is not a host error
+    };
+    if (comptime root.enable_wasi) if (slot.wasi) |w| w.flush() catch {
+        w.wasi.deinit();
+        slot.inst.deinit();
+        slot.arena.deinit();
+        alloc.destroy(slot);
+        return errorf("instantiate: the start function's WASI output could not be written", .{});
     };
 
     slot.linker = lk;
@@ -1992,6 +2045,7 @@ export fn wazmrt_linker_instantiate(
     };
     store.instances.append(alloc, slot) catch {
         slot.inst.deinit();
+        if (comptime root.enable_wasi) if (slot.wasi) |w| w.wasi.deinit();
         slot.arena.deinit();
         alloc.destroy(slot);
         return errorf("out of memory", .{});
@@ -2190,10 +2244,17 @@ export fn wazmrt_func_call(
     }
 
     const got = slot.inst.invokeIndex(r.index, slots) catch |err| {
-        if (slot.tookExit(err)) return null; // proc_exit — a clean finish, not a trap
+        if (slot.tookExit(err)) { // proc_exit — a clean finish, not a trap
+            flushStoreWasi(store) catch return errorf("wazmrt_func_call: the guest's WASI output could not be written", .{});
+            return null;
+        }
         if (trap_out) |p| p.* = slot.takeTrap(err);
+        flushStoreWasi(store) catch {}; // the trap is the result reported (R8-H1)
         return null; // trapped, but no host error
     };
+    // R8-H1: before the results are read, so an embedder that prints after the call sees the
+    // guest's output first.
+    flushStoreWasi(store) catch return errorf("wazmrt_func_call: the guest's WASI output could not be written", .{});
 
     if (nresults > 0) {
         const dst = results orelse return errorf("wazmrt_func_call: results is NULL", .{});
@@ -2926,6 +2987,69 @@ test "wasi: proc_exit is a clean finish, not a trap" {
     try testing.expect(trap == null);
     try testing.expect(wazmrt_wasi_exit_code(l, &code));
     try testing.expectEqual(@as(i32, 7), code);
+}
+
+// 🔒 Review round 8 (R8-H1, R8-H2): an inherited stdout is FLUSHED when guest code returns — "hi\n" was
+// left in the 4 KiB buffer and never appeared — and an inherited stdin reaches the guest (it read EOF).
+test "wasi: inherited stdout is flushed when the call returns, and inherited stdin reaches the guest" {
+    if (comptime !root.enable_wasi or !root.enable_wat) return error.SkipZigTest;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "in.txt", .data = "from stdin\n" });
+    const in_f = try tmp.dir.openFile(io, "in.txt", .{});
+    defer in_f.close(io);
+    const out_f = try tmp.dir.createFile(io, "out.txt", .{});
+    defer out_f.close(io);
+    const err_f = try tmp.dir.createFile(io, "err.txt", .{});
+    defer err_f.close(io);
+    test_stdio = .{ in_f, out_f, err_f };
+    defer test_stdio = null;
+
+    const e = wazmrt_engine_new().?;
+    defer wazmrt_engine_delete(e);
+    const s = wazmrt_store_new(e).?;
+    defer wazmrt_store_delete(s);
+    const l = wazmrt_linker_new(e).?;
+    defer wazmrt_linker_delete(l);
+    const cfg = wazmrt_wasi_config_new().?;
+    defer wazmrt_wasi_config_delete(cfg);
+    wazmrt_wasi_config_inherit_stdout(cfg);
+    wazmrt_wasi_config_inherit_stdin(cfg);
+    try testing.expect(wazmrt_linker_define_wasi(l, cfg) == null);
+
+    // `hi` writes "hi\n"; `cat` reads up to 64 bytes of fd 0 once and writes what it read.
+    const src =
+        \\(module
+        \\  (import "wasi_snapshot_preview1" "fd_write" (func $w (param i32 i32 i32 i32) (result i32)))
+        \\  (import "wasi_snapshot_preview1" "fd_read" (func $r (param i32 i32 i32 i32) (result i32)))
+        \\  (memory (export "memory") 1)
+        \\  (data (i32.const 16) "hi\n")
+        \\  (func (export "hi")
+        \\    (i32.store (i32.const 0) (i32.const 16)) (i32.store (i32.const 4) (i32.const 3))
+        \\    (drop (call $w (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8))))
+        \\  (func (export "cat")
+        \\    (i32.store (i32.const 0) (i32.const 100)) (i32.store (i32.const 4) (i32.const 64))
+        \\    (drop (call $r (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 8)))
+        \\    (i32.store (i32.const 4) (i32.load (i32.const 8)))
+        \\    (drop (call $w (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 12)))))
+    ;
+    var m: *CModule = undefined;
+    try testing.expect(wazmrt_module_new_wat(e, src, src.len, &m) == null);
+    defer wazmrt_module_delete(m);
+    var inst: InstanceHandle = .{ .id = 0 };
+    var trap: ?*Trap = null;
+    try testing.expect(wazmrt_linker_instantiate(l, s, m, &inst, &trap) == null);
+    try testing.expect(trap == null);
+
+    var buf: [128]u8 = undefined;
+    var f: FuncHandle = .{ .id = 0 };
+    try testing.expect(wazmrt_instance_get_func(s, inst, "hi", &f));
+    try testing.expect(wazmrt_func_call(s, f, null, 0, null, 0, &trap) == null);
+    try testing.expectEqualStrings("hi\n", try tmp.dir.readFile(io, "out.txt", &buf));
+    try testing.expect(wazmrt_instance_get_func(s, inst, "cat", &f));
+    try testing.expect(wazmrt_func_call(s, f, null, 0, null, 0, &trap) == null);
+    try testing.expectEqualStrings("hi\nfrom stdin\n", try tmp.dir.readFile(io, "out.txt", &buf));
 }
 
 test "wasi: a module importing wasi without define_wasi is refused by name" {

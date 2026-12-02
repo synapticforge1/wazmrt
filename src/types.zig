@@ -465,12 +465,14 @@ pub const DecodeError = error{
     /// it separable. Reported as `UnsupportedOpcode`, `binary.wast`'s "illegal opcode ff"
     /// assertion (and its custom-descriptors copy) scored as skips.
     ///
-    /// ⚠️ **Deliberately ONLY `0xFF`.** The neighbouring unassigned ranges — `0xC5`–`0xCF` and
-    /// `0xD7`–`0xFA`, which `decodeBody`'s frozen guard also refuses — are *currently* unassigned,
-    /// not permanently reserved. A future proposal may take one, and on that day wazmrt would be
-    /// the incomplete party, so `UnsupportedOpcode` is the honest answer for them. **The size of
-    /// the claim is the whole point: split what the spec makes permanent, not what today's
-    /// opcode table happens to leave empty.**
+    /// 🔒 **Since 2026-12-02 (owner: "Illegal except 0xe0–e6"), also every byte of `decodeBody`'s
+    /// frozen guard (`0x16`, `0x17`, `0xC5`–`0xCF`, `0xD7`–`0xFA`) that NO proposal defines — measured with
+    /// wasm-tools 1.263, every proposal on: all but `0xE0`–`0xE6`, stack-switching's instructions, which
+    /// stay `UnsupportedOpcode` because there wazmrt is the incomplete party.** Was: "deliberately ONLY
+    /// `0xFF`", on the ground that an unassigned byte might be taken by a future proposal. The test is the
+    /// same — is there a reading under which wazmrt is behind? — answered by measurement instead of by
+    /// the spec's "forever": for a byte no known proposal uses, there is none today. A proposal that
+    /// assigns one later re-opens it (the guard's comment says so).
     IllegalOpcode,
     /// 🔒 **Implementation limits, refused at DECODE** (letter C50 item 2; owner 2026-12-01). wasmrt
     /// 3.0.0's numbers (wasmtime's), each measured in wazmrt before it was adopted: without them a
@@ -498,6 +500,26 @@ pub const DecodeError = error{
     TooManySupertypes,
     /// A rec group of more than 1,000,000 types: refused at its count, as wasm-tools does.
     RecGroupTooLarge,
+    /// A heap-type or supertype index of 2^20 or more — wasm-tools' implementation limit on a type
+    /// index (`PackedIndex`), refused while PARSING, named just past the index (review round 7, F1).
+    TypeIndexTooLarge,
+    /// A block type written as a multi-byte s33 that is negative: not a type index, and not one of the
+    /// one-byte value-type codes — wasm-tools' "invalid function type" (review round 7).
+    BadBlockType,
+    /// A `0xFB` / `0xFC` / `0xFD` / `0xFE` prefix with a sub-opcode it does not define: named at the
+    /// PREFIX, "unknown 0x.. subopcode: 0x.." (review round 7; it was "illegal opcode" at the sub).
+    UnknownSubopcode,
+    /// A constant expression that opened a control frame and reached its first `end` with it still open
+    /// (review round 7; wasm-tools 1.263: "control frames remain at end of expression").
+    ControlFramesRemain,
+    /// A signed LEB (`i32.const` / `i64.const`) past its 5 / 10 bytes or its range: named at that last
+    /// byte, in var_i32 / var_i64's words (review round 7; it was `LebOverflow`, var_u32, at the start).
+    LebOverflowI32,
+    LebOverflowI64,
+    /// An s33 (a block type's index, a heap type) past its 5 bytes or its range: named at the 5th byte, in
+    /// var_s33's words (review round 8; it was `LebOverflow`, var_u32, at the start). wasm-tools 1.263 words
+    /// EVERY such fault "integer representation too long" (measured: fifth bytes 0x10–0x6f and continuations).
+    LebOverflowS33,
     /// A sub type that does not match its supertype, judged at DECODE with its rec group (it was a
     /// validation `InvalidSubtype`; review below-floor items, 2026-12-02).
     SubtypeMismatch,

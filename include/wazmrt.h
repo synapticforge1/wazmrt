@@ -506,6 +506,11 @@ wazmrt_error_t *wazmrt_linker_instantiate(wazmrt_linker_t *, wazmrt_store_t *,
 wazmrt_wasi_config_t *wazmrt_wasi_config_new(void);
 void wazmrt_wasi_config_delete(wazmrt_wasi_config_t *);
 
+/* Give the guest the process's stdout / stderr / stdin. Without them, a guest's writes to fd 1
+ * and fd 2 are discarded and a read of fd 0 is end-of-file. An inherited stdout / stderr is
+ * buffered and flushed whenever guest code returns: after the start function, and after every
+ * wazmrt_func_call, trap or proc_exit included. A flush that fails is reported as the call's
+ * error (or instantiation's), unless the guest trapped: then the trap is what is reported. */
 void wazmrt_wasi_config_inherit_stdout(wazmrt_wasi_config_t *);
 void wazmrt_wasi_config_inherit_stderr(wazmrt_wasi_config_t *);
 void wazmrt_wasi_config_inherit_stdin(wazmrt_wasi_config_t *);

@@ -1,0 +1,8 @@
+[
+  ["rr7-h1-grow-cap-2p32", "src/interp.zig", "        const cap: u64 = mt.maxPages();", "        const cap: u64 = if (mt.limits.is64 and mt.limits.page_size_log2 == 0) std.math.maxInt(u64) else @as(u64, 1) << @intCast((if (mt.limits.is64) @as(u16, 64) else 32) - mt.limits.page_size_log2);"],
+  ["f4-no-nullfuncref", "src/opcode.zig", "        -13 => .{ .value = .nullfuncref }, // 0x73 (nofunc)\n", ""],
+  ["f4-no-nullexternref", "src/opcode.zig", "        -14 => .{ .value = .nullexternref }, // 0x72 (noextern)\n", ""],
+  ["f4-no-nullexnref", "src/opcode.zig", "        -12 => .{ .value = .nullexnref }, // 0x74 (noexn)\n", ""],
+  ["gap-maxpages-no-minus-1", "src/Module.zig", "else (@as(u64, 1) << @intCast(addr_bits)) - 1;", "else (@as(u64, 1) << @intCast(addr_bits));"],
+  ["gap-table-max-clause", "src/Module.zig", "(l.min > 0xffff_ffff or (if (l.max) |mx| mx > 0xffff_ffff else false))", "(l.min > 0xffff_ffff)"]
+]

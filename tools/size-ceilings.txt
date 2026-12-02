@@ -1321,6 +1321,44 @@
 # formatted), the code section's frame list, the per-group checks and the per-site offset marks. The lib
 # keeps measured − 22.
 
-wazmrt.exe  1073152
-wazmrt.lib  1121036
-wazmrt.dll  964608
+# 2026-12-02 — **re-review round 7: its fixes and the below-floor items** (owner: "review", then "fix the
+# below floor items" and the Git Bash pipe, "we need to fix that"): `memory.grow` capped by
+# `MemoryType.maxPages`; three bottom block types read; block types, `select t` results and `ref.null`
+# heap types gated by `--features`; block types read by their first byte (`BadBlockType`); `select t`
+# limited to one-byte value types; the 2^20 type-index limit (`TypeIndexTooLarge`); the pre-scan's heap
+# codes; unknown types judged per ENTRY (`openEntry` / `closeEntry`, the import kind noted); a table's
+# 0x08 flag at the flag byte; and `src/stdio.zig` (stdio handles' asynchronous mode, Windows). **exe
+# +3,072, lib +4,460, dll +2,560**, measured in this directory with `zig build size -Doptimize=small`.
+# What bought the bytes: the feature-gate walk over instruction immediates, the entry deferral, the
+# stdio mode query, and three new messages. The lib keeps measured − 22.
+
+# 2026-12-02 — **constant expressions decoded while parsing** (owner: "I agree with the recommendation.
+# Scope it and proceed"): `opcode.decodeInstr` extracted and used for every constant expression, the
+# hand-kept `skipConstExpr` deleted; unknown sub-opcodes at their prefix, var_i32 / var_i64, open
+# control frames refused, and the no-proposal bytes as `IllegalOpcode` (owner: "Illegal except
+# 0xe0–e6"). **exe −512, lib −256, dll −512** — LOWERED, measured in this directory with
+# `zig build size -Doptimize=small`: the skimmer's 40 lines cost more than the new words. The lib keeps
+# measured − 22 (its measured value here is 1,125,240).
+
+# 2026-12-02 — **re-review round 8** (owner: "proceed with the next step before we commit"): `--features` on a
+# type-index block type and a non-null `(ref noexn)`; the constant-expression stack sized from the expression;
+# the C ABI flushing a WASI guest's stdout / stderr when guest code returns, and its inherited stdin; faults
+# inside a constant expression worded as in a body; `LebOverflowS33`. **exe +1,024, lib +3,434, dll +2,560**,
+# measured in this directory with `zig build size -Doptimize=small`. What bought the bytes: the flush after
+# every call and the start function (with its error paths), the stdin reader, the evaluator's heap stack, and
+# two new messages. The lib keeps measured − 22 (its measured value here is 1,128,652).
+
+# 2026-12-02 — **the lib is graded in CI only** (owner: "leave it to the CI"). Its size moves with the build
+# directory (the paths it embeds; above), so the local exact ceiling was red on every run here, by 22 to 28
+# bytes — and a gate that is always red hides the real overrun. The `ci` flag on its line: `size_gate`
+# grades it only when `CI=true` (GitHub Actions), and locally prints its size as "not graded here". The
+# exe and the dll do not move with the path and stay graded everywhere. The number keeps the convention.
+
+# 2026-12-02 — **the CLI's output rules** (owner: "we need to be able to write the output"): diagnostics on
+# stderr (`diagOut`), and output that could not be written fails the run (`outputVerdict`, with its words).
+# **exe +1,536, lib +0, dll +0**, measured in this directory with `zig build size -Doptimize=small`. What
+# bought the bytes: the stderr writer in `main`, the verdict and its five messages. Only `main.zig` changed.
+
+wazmrt.exe  1078272
+wazmrt.lib  1128630  ci
+wazmrt.dll  969216

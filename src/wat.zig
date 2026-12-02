@@ -6552,7 +6552,8 @@ test "R10: extern.convert_any / any.convert_extern work in a function body" {
     // in the single-byte space, and their `immediateKind` is `.none`, which is
     // reachable from real ops.
     for ([_]u8{ 0x16, 0x17 }) |b| {
-        try std.testing.expectError(error.UnsupportedOpcode, opcode.decodeBody(std.testing.allocator, &[_]u8{b}));
+        // `IllegalOpcode` since 2026-12-02: no proposal defines either (measured, wasm-tools 1.263).
+        try std.testing.expectError(error.IllegalOpcode, opcode.decodeBody(std.testing.allocator, &[_]u8{b}));
     }
 }
 
@@ -7492,6 +7493,54 @@ test "v43: memories and tables share one byte budget, 8 bytes per table entry" {
         try std.testing.expectEqual(@as(i32, 1), try grow(&inst, "gt", 1));
         try std.testing.expectEqual(@as(i32, -1), try grow(&inst, "gt", 1));
     }
+}
+
+test "review round 7 (RR7-H1): a 32-bit memory of 1-byte pages cannot grow to 2^32 pages" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var m = try Module.decode(a, try assemble(a,
+        \\(module (memory 1 (pagesize 1))
+        \\  (func (export "gm") (param i32) (result i32) (memory.grow (local.get 0)))
+        \\  (func (export "sz") (result i32) (memory.size)))
+    ));
+    var inst: interp.Instance = undefined;
+    // A budget past 4 GiB, so only the architectural cap (2^32 − 1 pages, as decode and wasm-tools
+    // hold it) can refuse: 1 + 0xffffffff = 2^32 pages fails with -1, before any allocation; the cap
+    // was 2^32, and the grow went through, then `memory.size` panicked in `pagesAsI32`.
+    try inst.instantiateWithImports(a, &m, .{ .max_memory_bytes = 8 << 30 });
+    defer inst.deinit();
+    try std.testing.expectEqual(@as(i32, -1), interp.asI32((try inst.invoke("gm", &.{interp.i32Value(-1)}))[0]));
+    try std.testing.expectEqual(@as(i32, 1), interp.asI32((try inst.invoke("sz", &.{}))[0]));
+}
+
+// 🔒 Review round 8 (R8-B3): the constant-expression evaluator's operand stack was a fixed 16, so these
+// VALID modules (wasm-tools 1.263 accepts each) validated and then failed instantiation with
+// `UnsupportedInstruction`. 17 operands deep: a global, a data OFFSET (the offset-only path), and an
+// `array.new_fixed` of 17.
+test "review round 8 (R8-B3): constant expressions deeper than 16 operands evaluate" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const consts = "(i32.const 1) (i32.const 2) (i32.const 3) (i32.const 4) (i32.const 5) (i32.const 6) " ++
+        "(i32.const 7) (i32.const 8) (i32.const 9) (i32.const 10) (i32.const 11) (i32.const 12) " ++
+        "(i32.const 13) (i32.const 14) (i32.const 15) (i32.const 16) (i32.const 17)";
+    const adds = "i32.add i32.add i32.add i32.add i32.add i32.add i32.add i32.add " ++
+        "i32.add i32.add i32.add i32.add i32.add i32.add i32.add i32.add"; // 16
+    var m = try Module.decode(a, try assemble(a, "(module (memory 1)" ++
+        " (type $a (array i32))" ++
+        " (global $g i32 " ++ consts ++ " " ++ adds ++ ")" ++
+        " (global $arr (ref $a) " ++ consts ++ " array.new_fixed $a 17)" ++
+        " (data (offset " ++ consts ++ " " ++ adds ++ ") \"\\2a\")" ++
+        " (func (export \"g\") (result i32) global.get $g)" ++
+        " (func (export \"at\") (result i32) (i32.load8_u (i32.const 153)))" ++
+        " (func (export \"len\") (result i32) (array.len (global.get $arr))))"));
+    var inst: interp.Instance = undefined;
+    try inst.instantiateWithImports(a, &m, .{});
+    defer inst.deinit();
+    try std.testing.expectEqual(@as(i32, 153), interp.asI32((try inst.invoke("g", &.{}))[0])); // 1 + … + 17
+    try std.testing.expectEqual(@as(i32, 0x2a), interp.asI32((try inst.invoke("at", &.{}))[0])); // written at 153
+    try std.testing.expectEqual(@as(i32, 17), interp.asI32((try inst.invoke("len", &.{}))[0]));
 }
 
 test "v43: at instantiation, memories and tables over the one budget refuse the table" {
@@ -10218,7 +10267,7 @@ test "every 0xFD sub-opcode up to the table's top is NAMED or a listed GAP — n
             n += 1;
             if (v == 0) break;
         }
-        try std.testing.expectError(error.UnsupportedOpcode, opcode.decodeBody(std.testing.allocator, body[0..n]));
+        try std.testing.expectError(error.UnknownSubopcode, opcode.decodeBody(std.testing.allocator, body[0..n])); // named at the 0xFD prefix since review round 7
     }
 }
 

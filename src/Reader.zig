@@ -165,10 +165,13 @@ pub fn readVarI32(self: *Reader) types.DecodeError!i32 {
     while (true) {
         const byte = try self.nextByte();
         if (shift == 28) {
-            // 5th byte: bits 4..6 must sign-extend bit 3 (value bit 31), no 6th byte.
-            if (byte & 0x80 != 0) return error.LebOverflow;
+            // 5th byte: bits 4..6 must sign-extend bit 3 (value bit 31), no 6th byte. Refused AT this
+            // byte, in var_i32's words (review round 7, measured on wasm-tools 1.263).
             const hi = byte & 0x78;
-            if (hi != 0 and hi != 0x78) return error.LebOverflow;
+            if (byte & 0x80 != 0 or (hi != 0 and hi != 0x78)) {
+                self.mark = self.pos - 1;
+                return error.LebOverflowI32;
+            }
             return @bitCast(result | (@as(u32, byte & 0x7f) << 28));
         }
         result |= @as(u32, byte & 0x7f) << shift;
@@ -189,10 +192,13 @@ pub fn readVarI64(self: *Reader) types.DecodeError!i64 {
     while (true) {
         const byte = try self.nextByte();
         if (shift == 63) {
-            // 10th byte: only bit 63 fits; bits 1..6 must sign-extend it, no 11th byte.
-            if (byte & 0x80 != 0) return error.LebOverflow;
+            // 10th byte: only bit 63 fits; bits 1..6 must sign-extend it, no 11th byte. Refused AT this
+            // byte, in var_i64's words (review round 7).
             const v = byte & 0x7f;
-            if (v != 0x00 and v != 0x7f) return error.LebOverflow;
+            if (byte & 0x80 != 0 or (v != 0x00 and v != 0x7f)) {
+                self.mark = self.pos - 1;
+                return error.LebOverflowI64;
+            }
             return @bitCast(result | (@as(u64, byte & 0x01) << 63));
         }
         result |= @as(u64, byte & 0x7f) << shift;
@@ -218,10 +224,13 @@ pub fn readVarS33(self: *Reader) types.DecodeError!i64 {
         if (shift == 28) {
             // 5th byte: payload bit 4 (0x10) is value bit 32 = the sign; the higher
             // payload bits (0x60) must sign-extend it, and there is no 6th byte.
-            if (byte & 0x80 != 0) return error.LebOverflow;
+            // Refused AT this byte, in var_s33's words (review round 8, measured on wasm-tools 1.263).
             const sign = byte & 0x10;
             const hi = byte & 0x60;
-            if ((sign == 0 and hi != 0) or (sign != 0 and hi != 0x60)) return error.LebOverflow;
+            if (byte & 0x80 != 0 or (sign == 0 and hi != 0) or (sign != 0 and hi != 0x60)) {
+                self.mark = self.pos - 1;
+                return error.LebOverflowS33;
+            }
             var r = result | (@as(u64, byte & 0x1f) << 28);
             if (sign != 0) r |= ~@as(u64, 0) << 33; // sign-extend bit 32
             return @bitCast(r);
@@ -296,7 +305,7 @@ test "readVarI64 accepts valid 10-byte, rejects over-long / too-large" {
     var neg = Reader.init(&[_]u8{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f });
     try std.testing.expectEqual(@as(i64, -1), try neg.readVarI64()); // 10-byte -1
     var toolong = Reader.init(&[_]u8{ 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00 });
-    try std.testing.expectError(error.LebOverflow, toolong.readVarI64()); // 11 bytes
+    try std.testing.expectError(error.LebOverflowI64, toolong.readVarI64()); // 11 bytes (var_i64's own error since review round 7)
     var toobig = Reader.init(&[_]u8{ 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x40 });
-    try std.testing.expectError(error.LebOverflow, toobig.readVarI64()); // 10th byte not sign-consistent
+    try std.testing.expectError(error.LebOverflowI64, toobig.readVarI64()); // 10th byte not sign-consistent
 }

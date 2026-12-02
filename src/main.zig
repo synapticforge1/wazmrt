@@ -28,17 +28,62 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
 
     var stdout_buffer: [4096]u8 = undefined;
-    var stdout_file_writer: Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
+    var stdout_file_writer: Io.File.Writer = .init(wazmrt.stdio.stdout(), io, &stdout_buffer);
     const out = &stdout_file_writer.interface;
+    var stderr_buffer: [4096]u8 = undefined;
+    var stderr_file_writer: Io.File.Writer = .init(wazmrt.stdio.stderr(), io, &stderr_buffer);
+    diag_writer = &stderr_file_writer.interface;
 
     const code = run(init, arena, io, out) catch |e| blk: {
-        out.print("error: {s}\n", .{@errorName(e)}) catch {};
+        diagOut(out).print("error: {s}\n", .{@errorName(e)}) catch {};
         break :blk exit_failure;
     };
     // Flush BEFORE exiting — `std.process.exit` does not run deferred code, so a
     // buffered final line would be lost.
     out.flush() catch {};
-    if (code != 0) std.process.exit(code);
+    const final = outputVerdict(code, stdout_file_writer.err, stderr_file_writer.err, &stderr_file_writer.interface);
+    stderr_file_writer.interface.flush() catch {};
+    if (final != 0) std.process.exit(final);
+}
+
+/// 🔒 **Where the CLI's DIAGNOSTICS go: stderr** (owner, 2026-12-02: "we need to be able to write the output";
+/// review round 8, F3). Every `error:`, `warning:`, `trap:` and verification refusal was printed to STDOUT,
+/// so it was lost exactly when stdout was the thing that failed, it mixed with a program's own output in a
+/// pipe, and it broke the contract's own rule (`interop-cli-errors.md` §2.4a: "stderr contains the words
+/// `unknown flag`") — wasmrt prints every one to stderr. Results stay on stdout: the module summary,
+/// `validation: OK` / `FAILED`, a function's results, the guest's own fd 1. Null in unit tests, which call a
+/// subcommand with ONE buffer: then a diagnostic lands in that buffer, as before.
+var diag_writer: ?*Io.Writer = null;
+
+/// The writer a diagnostic goes to: stderr in the CLI, `out` in a unit test (`diag_writer`).
+fn diagOut(out: *Io.Writer) *Io.Writer {
+    return diag_writer orelse out;
+}
+
+/// 🔒 **Output that could not be written is a FAILED run** (owner, 2026-12-02: "we need to be able to write
+/// the output"). Every write to stdout was `catch {}` or its error was dropped at the final flush, so a run
+/// whose output went nowhere — stdout closed (`>&-`), the reader gone (`| head -1`), a full disk — exited
+/// **0**, as if it had been delivered. `Io.File.Writer` keeps the FIRST error a write hit in `err`, however
+/// it was caught on the way, so this one check covers every print, the guest's `fd_write`s included. The
+/// failure is named on stderr and the run exits 1 (§2.3: a host-side failure); a run that already failed
+/// keeps its own code (a trap's 1, a guest's `proc_exit(n)`). A failure of stderr itself cannot be reported
+/// anywhere, but still fails the run: it carried a guest's or wazmrt's output too.
+fn outputVerdict(code: u8, out_err: ?Io.File.Writer.Error, err_err: ?Io.File.Writer.Error, stderr_w: *Io.Writer) u8 {
+    if (out_err) |e| stderr_w.print("error: the output could not be written to stdout: {s}\n", .{outputErrorWords(e)}) catch {};
+    if (out_err == null and err_err == null) return code;
+    return if (code == 0) exit_failure else code;
+}
+
+/// What a stdout write error means, in the user's terms (the error name follows, for a report).
+fn outputErrorWords(e: Io.File.Writer.Error) []const u8 {
+    return switch (e) {
+        error.BrokenPipe => "the reader closed the pipe (BrokenPipe)",
+        error.NotOpenForWriting => "stdout is closed or not open for writing (NotOpenForWriting)",
+        error.NoSpaceLeft => "the disk is full (NoSpaceLeft)",
+        error.DiskQuota => "the disk quota is exceeded (DiskQuota)",
+        error.AccessDenied => "access denied (AccessDenied)",
+        else => @errorName(e),
+    };
 }
 
 /// Which run mode the command line ASKED FOR, as opposed to the one the module
@@ -57,7 +102,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
     const args = try init.minimal.args.toSlice(arena);
     const prog = if (args.len > 0) args[0] else "wazmrt";
     if (args.len < 2) {
-        try printUsage(out, prog);
+        try printUsage(diagOut(out), prog);
         return exit_failure; // invoked with no arguments
     }
 
@@ -141,14 +186,14 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
         cli_features = parseFeatures(spec, cli_features, out) catch return exit_failure;
     }
     if (argi >= args.len) {
-        try out.print("error: --features given with no module\n", .{});
+        try diagOut(out).print("error: --features given with no module\n", .{});
         return exit_failure;
     }
     // ⚠️ Reported, never repaired — the C ABI's rule, and for its reason: silently enabling a
     // dependency accepts modules the user meant to refuse. `wazmrt_engine_new_with_config` fails
     // on the same set, so the two front ends agree on what a coherent restriction is.
     if (cli_features.incoherent()) |pair| {
-        try out.print("error: --features: '{s}' is layered on '{s}' and cannot be enabled without it\n", .{ pair[0].name(), pair[1].name() });
+        try diagOut(out).print("error: --features: '{s}' is layered on '{s}' and cannot be enabled without it\n", .{ pair[0].name(), pair[1].name() });
         return exit_failure;
     }
 
@@ -166,7 +211,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
     var rest: []const [:0]const u8 = undefined;
     if (mode == .wasi) {
         const split = (try wasiSplit(arena, args[argi..])) orelse {
-            try out.print(
+            try diagOut(out).print(
                 "error: wasi: no module given\n  usage: wazmrt wasi [flags] <module> [-- argv]\n",
                 .{},
             );
@@ -197,7 +242,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
     // modules. Checked before the `--max-iterations` splice and before the file is read, so the
     // message names the flag rather than the file.
     if (misplacedFeaturesFlag(rest)) |bad| {
-        try out.print(
+        try diagOut(out).print(
             "error: '{s}' must come BEFORE the module path\n" ++
                 "  usage: wazmrt --features <list> <module> [...]\n" ++
                 "  it is the only wazmrt flag that precedes the module; use '--' to pass it to the guest\n",
@@ -219,7 +264,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
         while (i + 1 < region.len) : (i += 1) {
             if (!std.mem.eql(u8, region[i], "--max-iterations")) continue;
             max_iterations = parseSize(region[i + 1]) orelse {
-                try out.print("error: --max-iterations '{s}': expected a count like 1M or 100000 (0 = no limit)\n", .{region[i + 1]});
+                try diagOut(out).print("error: --max-iterations '{s}': expected a count like 1M or 100000 (0 = no limit)\n", .{region[i + 1]});
                 return exit_failure;
             };
             const spliced = try arena.alloc([:0]const u8, rest.len - 2);
@@ -251,7 +296,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
     if (try refuseMisplacedHostFlag(out, rest)) |code| return code;
 
     var bytes: []const u8 = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20)) catch |e| {
-        try out.print("error: cannot read '{s}': {s}\n", .{ path, @errorName(e) });
+        try diagOut(out).print("error: cannot read '{s}': {s}\n", .{ path, @errorName(e) });
         return exit_failure;
     };
 
@@ -288,7 +333,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
         // sets INTERSECT: an era already narrower than the request stays narrower, and the CLI
         // flag can only ever take features away.
         const s = wazmrt.wast.runScriptWith(arena, bytes, path, cli_features) catch |e| {
-            try out.print("error: cannot run '{s}': {s}\n", .{ path, @errorName(e) });
+            try diagOut(out).print("error: cannot run '{s}': {s}\n", .{ path, @errorName(e) });
             return exit_failure;
         };
         try out.print("{s}: {d} passed, {d} failed, {d} skipped\n", .{ path, s.passed, s.failed, s.skipped });
@@ -305,7 +350,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
     // .wat text: assemble to a binary, then treat it like a .wasm.
     if (std.mem.endsWith(u8, path, ".wat")) {
         bytes = wazmrt.wat.assemble(arena, bytes) catch |e| {
-            try out.print("error: cannot assemble '{s}': {s}\n", .{ path, @errorName(e) });
+            try diagOut(out).print("error: cannot assemble '{s}': {s}\n", .{ path, @errorName(e) });
             return exit_failure;
         };
     }
@@ -315,7 +360,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
     var diag: wazmrt.Module.Diagnostic = .{};
     var module = wazmrt.Module.decodeDiag(arena, bytes, &diag) catch |e| {
         var wbuf: [160]u8 = undefined; // C50 stage B: wasmtime's words for the refusal
-        try out.print("error: cannot decode '{s}': decode failed at offset {d}: {s}\n", .{ path, diag.offset, diag.words(e, bytes, &wbuf) });
+        try diagOut(out).print("error: cannot decode '{s}': decode failed at offset {d}: {s}\n", .{ path, diag.offset, diag.words(e, bytes, &wbuf) });
         return exit_failure;
     };
     defer module.deinit();
@@ -352,8 +397,8 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
         // one call (F1r). Passing `.{}` here — the all-features default — is what the CLI did
         // before `--features` existed, so an unrestricted run is byte-for-byte the same work.
         wazmrt.validateWith(arena, &module, cli_features) catch |e| {
-            try out.print("error: '{s}' is not a valid module", .{path});
-            try printInvalidity(out, e);
+            try diagOut(out).print("error: '{s}' is not a valid module", .{path});
+            try printInvalidity(diagOut(out), e);
             return exit_failure;
         };
     }
@@ -368,7 +413,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
         .auto => {},
         .run => {
             if (rest.len == 0 or std.mem.eql(u8, rest[0], "--")) {
-                try out.print(
+                try diagOut(out).print(
                     "error: run: no function named\n  usage: wazmrt run <module> <function> [args...]\n",
                     .{},
                 );
@@ -380,7 +425,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
             }
         },
         .wasi => if (findExport(&module, "_start") == null) {
-            try out.print("error: wasi: '{s}' exports no '_start'\n", .{path});
+            try diagOut(out).print("error: wasi: '{s}' exports no '_start'\n", .{path});
             try printExportList(out, &module);
             return exit_failure;
         },
@@ -397,7 +442,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
     // runs `_start` with the `wasi_snapshot_preview1` host imports wired up.
     if (findExport(&module, "_start")) |start_index| {
         const code = runWasi(arena, io, out, &module, path, start_index, rest, max_iterations) catch |e| {
-            if (e != AlreadyReported) try out.print("trap: {s}\n", .{@errorName(e)});
+            if (e != AlreadyReported) try diagOut(out).print("trap: {s}\n", .{@errorName(e)});
             return exit_failure; // a trap is a failed run
         };
         // Pass the GUEST's own exit code through: `proc_exit(1)` used to be
@@ -705,7 +750,7 @@ fn watSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
         const a = rest[i];
         if (std.mem.eql(u8, a, "-o") or std.mem.eql(u8, a, "--output")) {
             if (i + 1 >= rest.len) {
-                try out.print("error: wat: '{s}' needs a path\n", .{a});
+                try diagOut(out).print("error: wat: '{s}' needs a path\n", .{a});
                 return exit_failure;
             }
             out_path = rest[i + 1];
@@ -720,7 +765,7 @@ fn watSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
             return exit_failure;
         }
         if (in_path != null) {
-            try out.print("error: wat: one input file at a time (already given '{s}')\n", .{in_path.?});
+            try diagOut(out).print("error: wat: one input file at a time (already given '{s}')\n", .{in_path.?});
             return exit_failure;
         }
         in_path = a;
@@ -731,11 +776,11 @@ fn watSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
     };
 
     const text = Io.Dir.cwd().readFileAlloc(io, src_path, arena, .limited(64 << 20)) catch |e| {
-        try out.print("error: cannot read '{s}': {s}\n", .{ src_path, @errorName(e) });
+        try diagOut(out).print("error: cannot read '{s}': {s}\n", .{ src_path, @errorName(e) });
         return exit_failure;
     };
     const bytes = wazmrt.wat.assemble(arena, text) catch |e| {
-        try out.print("error: cannot assemble '{s}': {s}\n", .{ src_path, @errorName(e) });
+        try diagOut(out).print("error: cannot assemble '{s}': {s}\n", .{ src_path, @errorName(e) });
         return exit_failure;
     };
     if (out_path) |dst| {
@@ -743,11 +788,11 @@ fn watSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
         // (review HARD-5). Compared as FILES, not as spellings: `./x.wat`, `X.WAT` on Windows and a
         // link all name the same file.
         if (sameFile(io, src_path, dst)) {
-            try out.print("error: wat: '{s}' is the input file; name a different output\n", .{dst});
+            try diagOut(out).print("error: wat: '{s}' is the input file; name a different output\n", .{dst});
             return exit_failure;
         }
         Io.Dir.cwd().writeFile(io, .{ .sub_path = dst, .data = bytes }) catch |e| {
-            try out.print("error: cannot write '{s}': {s}\n", .{ dst, @errorName(e) });
+            try diagOut(out).print("error: cannot write '{s}': {s}\n", .{ dst, @errorName(e) });
             return exit_failure;
         };
         try out.print("{s}: {d} bytes\n", .{ dst, bytes.len });
@@ -804,7 +849,7 @@ fn wastSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []con
         return exit_failure;
     }
     if (cli_features.incoherent()) |pair| {
-        try out.print("error: --features: '{s}' is layered on '{s}' and cannot be enabled without it\n", .{ pair[0].name(), pair[1].name() });
+        try diagOut(out).print("error: --features: '{s}' is layered on '{s}' and cannot be enabled without it\n", .{ pair[0].name(), pair[1].name() });
         return exit_failure;
     }
 
@@ -813,7 +858,7 @@ fn wastSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []con
     var scripts: std.ArrayList([]const u8) = .empty;
     for (targets.items) |t| {
         const st = Io.Dir.cwd().statFile(io, t, .{}) catch |e| {
-            try out.print("error: cannot stat '{s}': {s}\n", .{ t, @errorName(e) });
+            try diagOut(out).print("error: cannot stat '{s}': {s}\n", .{ t, @errorName(e) });
             return exit_failure;
         };
         if (st.kind != .directory) {
@@ -821,12 +866,12 @@ fn wastSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []con
             continue;
         }
         collectWastFiles(arena, io, t, &scripts) catch |e| {
-            try out.print("error: cannot walk '{s}': {s}\n", .{ t, @errorName(e) });
+            try diagOut(out).print("error: cannot walk '{s}': {s}\n", .{ t, @errorName(e) });
             return exit_failure;
         };
     }
     if (scripts.items.len == 0) {
-        try out.print("error: no .wast scripts under the given path(s)\n", .{});
+        try diagOut(out).print("error: no .wast scripts under the given path(s)\n", .{});
         return exit_failure;
     }
 
@@ -836,14 +881,14 @@ fn wastSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []con
     var errored: usize = 0;
     for (scripts.items) |script| {
         const bytes = Io.Dir.cwd().readFileAlloc(io, script, arena, .limited(64 << 20)) catch |e| {
-            try out.print("error: cannot read '{s}': {s}\n", .{ script, @errorName(e) });
+            try diagOut(out).print("error: cannot read '{s}': {s}\n", .{ script, @errorName(e) });
             errored += 1;
             continue;
         };
         // See the doc comment: this executes, so it is gated like a module.
         if (!(try verifyGate(arena, io, out, bytes, script, rest))) return exit_failure;
         const s = wazmrt.wast.runScriptWith(arena, bytes, script, cli_features) catch |e| {
-            try out.print("error: cannot run '{s}': {s}\n", .{ script, @errorName(e) });
+            try diagOut(out).print("error: cannot run '{s}': {s}\n", .{ script, @errorName(e) });
             errored += 1;
             continue;
         };
@@ -897,8 +942,9 @@ fn collectWastFiles(arena: std.mem.Allocator, io: Io, dir_path: []const u8, outp
 /// have it. One wording, two callers — the bare form's guard and the explicit
 /// `run` spelling — because *a message written out a second time is a message
 /// that will drift*, and this one is a contract row.
-fn reportMissingExport(out: *Io.Writer, module: *const wazmrt.Module, name: []const u8, path: []const u8) !void {
-    try out.print("error: no exported function '{s}' in {s}\n", .{ name, path });
+fn reportMissingExport(out_or_test: *Io.Writer, module: *const wazmrt.Module, name: []const u8, path: []const u8) !void {
+    const out = diagOut(out_or_test);
+    try diagOut(out).print("error: no exported function '{s}' in {s}\n", .{ name, path });
     try printExportList(out, module);
 }
 
@@ -932,14 +978,14 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
     }
 
     const st = Io.Dir.cwd().statFile(io, target.?, .{}) catch |e| {
-        try out.print("error: cannot stat '{s}': {s}\n", .{ target.?, @errorName(e) });
+        try diagOut(out).print("error: cannot stat '{s}': {s}\n", .{ target.?, @errorName(e) });
         return;
     };
 
     var entries: std.ArrayList(PinEntry) = .empty;
     if (st.kind == .directory) {
         collectDirPins(arena, io, out, target.?, &entries) catch |e| {
-            try out.print("error: cannot scan '{s}': {s}\n", .{ target.?, @errorName(e) });
+            try diagOut(out).print("error: cannot scan '{s}': {s}\n", .{ target.?, @errorName(e) });
             return;
         };
         if (entries.items.len == 0) {
@@ -950,7 +996,7 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
         std.mem.sort(PinEntry, entries.items, {}, pinEntryLess);
     } else {
         const hex = hashModuleFile(arena, io, target.?) catch |e| {
-            try out.print("error: cannot pin '{s}': {s}\n", .{ target.?, @errorName(e) });
+            try diagOut(out).print("error: cannot pin '{s}': {s}\n", .{ target.?, @errorName(e) });
             return;
         };
         try entries.append(arena, .{ .hex = hex, .label = target.? });
@@ -959,7 +1005,7 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
     for (entries.items) |e| try out.print("{s}  {s}\n", .{ &e.hex, e.label });
     if (db_path) |p| {
         appendPinLines(arena, io, p, entries.items) catch |e| {
-            try out.print("error: cannot append to pin DB '{s}': {s}\n", .{ p, @errorName(e) });
+            try diagOut(out).print("error: cannot append to pin DB '{s}': {s}\n", .{ p, @errorName(e) });
             return;
         };
         try out.print("pinned {d} module(s) to {s}\n", .{ entries.items.len, p });
@@ -994,11 +1040,11 @@ fn collectDirPins(arena: std.mem.Allocator, io: Io, out: *Io.Writer, dir_path: [
         // NameTooLong on deep trees). `ent.path`/`ent.basename` are invalidated
         // by the next `walker.next`, so copy the label now.
         var bytes: []const u8 = ent.dir.readFileAlloc(io, ent.basename, arena, .limited(64 << 20)) catch |e| {
-            try out.print("warning: skipping '{s}': {s}\n", .{ ent.path, @errorName(e) });
+            try diagOut(out).print("warning: skipping '{s}': {s}\n", .{ ent.path, @errorName(e) });
             continue;
         };
         if (is_wat) bytes = wazmrt.wat.assemble(arena, bytes) catch |e| {
-            try out.print("warning: skipping '{s}': cannot assemble ({s})\n", .{ ent.path, @errorName(e) });
+            try diagOut(out).print("warning: skipping '{s}': cannot assemble ({s})\n", .{ ent.path, @errorName(e) });
             continue;
         };
         const label = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, ent.path });
@@ -1054,7 +1100,7 @@ fn keygenSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []c
         .data = key_text,
         .flags = .{ .permissions = key_perms },
     }) catch |e| {
-        try out.print("error: cannot write '{s}': {s}\n", .{ key_path, @errorName(e) });
+        try diagOut(out).print("error: cannot write '{s}': {s}\n", .{ key_path, @errorName(e) });
         return;
     };
     try out.print("wrote private key: {s}  (KEEP SECRET)\n", .{key_path});
@@ -1089,32 +1135,32 @@ fn signSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []con
     const out_path = pos[1];
 
     var bytes: []const u8 = Io.Dir.cwd().readFileAlloc(io, in_path, arena, .limited(64 << 20)) catch |e| {
-        try out.print("error: cannot read '{s}': {s}\n", .{ in_path, @errorName(e) });
+        try diagOut(out).print("error: cannot read '{s}': {s}\n", .{ in_path, @errorName(e) });
         return;
     };
     if (std.mem.endsWith(u8, in_path, ".wat")) bytes = wazmrt.wat.assemble(arena, bytes) catch |e| {
-        try out.print("error: cannot assemble '{s}': {s}\n", .{ in_path, @errorName(e) });
+        try diagOut(out).print("error: cannot assemble '{s}': {s}\n", .{ in_path, @errorName(e) });
         return;
     };
 
     const key_text = Io.Dir.cwd().readFileAlloc(io, keyfile.?, arena, .limited(1 << 16)) catch |e| {
-        try out.print("error: cannot read key '{s}': {s}\n", .{ keyfile.?, @errorName(e) });
+        try diagOut(out).print("error: cannot read key '{s}': {s}\n", .{ keyfile.?, @errorName(e) });
         return;
     };
     const seed = wazmrt.pin.parseHex(std.mem.trim(u8, key_text, " \t\r\n")) orelse {
-        try out.print("error: '{s}' is not a 64-hex-char Ed25519 seed\n", .{keyfile.?});
+        try diagOut(out).print("error: '{s}' is not a 64-hex-char Ed25519 seed\n", .{keyfile.?});
         return;
     };
     const kp = wazmrt.sign.Ed25519.KeyPair.generateDeterministic(seed) catch {
-        try out.print("error: invalid signing key\n", .{});
+        try diagOut(out).print("error: invalid signing key\n", .{});
         return;
     };
     const signed = wazmrt.sign.signModule(arena, bytes, kp) catch |e| {
-        try out.print("error: cannot sign: {s}\n", .{@errorName(e)});
+        try diagOut(out).print("error: cannot sign: {s}\n", .{@errorName(e)});
         return;
     };
     Io.Dir.cwd().writeFile(io, .{ .sub_path = out_path, .data = signed }) catch |e| {
-        try out.print("error: cannot write '{s}': {s}\n", .{ out_path, @errorName(e) });
+        try diagOut(out).print("error: cannot write '{s}': {s}\n", .{ out_path, @errorName(e) });
         return;
     };
     const pub_hex = wazmrt.pin.toHex(kp.public_key.bytes);
@@ -1163,7 +1209,7 @@ fn resolvePinDb(arena: std.mem.Allocator, io: Io, out: *Io.Writer) !?PinDbLookup
             return Io.Dir.cwd().readFileAlloc(i, p, a, .limited(1 << 20)) catch |e| switch (e) {
                 error.FileNotFound => null,
                 else => {
-                    try o.print("error: cannot read pin DB '{s}': {s}\n", .{ p, @errorName(e) });
+                    try diagOut(o).print("error: cannot read pin DB '{s}': {s}\n", .{ p, @errorName(e) });
                     return error.Reported;
                 },
             };
@@ -1181,7 +1227,7 @@ fn resolvePinDb(arena: std.mem.Allocator, io: Io, out: *Io.Writer) !?PinDbLookup
 
     const choice = choosePinDb(shared_text != null, own_text != null, sibling_text != null);
     if (choice.warn_sibling) {
-        try out.print(
+        try diagOut(out).print(
             "warning: no pin DB at '{s}' or '{s}', but one EXISTS at '{s}'\n" ++
                 "  this host has a pin policy installed for the sibling runtime and wazmrt is NOT reading it\n" ++
                 "  verification is effectively OFF for this run; move or copy it to '{s}' to apply it\n",
@@ -1353,8 +1399,9 @@ fn unknownHostFlag(rest: []const []const u8, single_dash: bool) ?[]const u8 {
 /// the advice sends the user to try something that cannot work. **A hint that names a remedy the
 /// printing path does not have is the same defect class as a line that calls a module valid before
 /// it validated** (§2.5 / Z3), and `--max-iterations` already cost this project the lesson once.
-fn reportUnknownFlag(out: *Io.Writer, bad: []const u8, has_guest: bool) !void {
-    try out.print("error: unknown flag '{s}'\n", .{bad});
+fn reportUnknownFlag(out_or_test: *Io.Writer, bad: []const u8, has_guest: bool) !void {
+    const out = diagOut(out_or_test);
+    try diagOut(out).print("error: unknown flag '{s}'\n", .{bad});
     if (has_guest) {
         try out.print("  run with --help for the flags this command accepts; use '--' to pass it to the guest\n", .{});
     } else {
@@ -1561,7 +1608,7 @@ fn refuseMisplacedHostFlag(out: *Io.Writer, rest: []const []const u8) !?u8 {
 
 /// Report a `misplacedHostFlag` and the two ways to write what was meant.
 fn reportMisplacedHostFlag(out: *Io.Writer, flag: []const u8) !void {
-    try out.print(
+    try diagOut(out).print(
         "error: '{s}' came after a non-flag argument, so it would be passed to the GUEST and would NOT apply\n" ++
             "  wazmrt flags must directly follow the module path\n" ++
             "  to pass it to the guest on purpose, write it after '--'\n",
@@ -1604,7 +1651,7 @@ fn subcommandFlagValue(rest: []const []const u8, name: []const u8) ?[]const u8 {
 /// (default No), so a closed or redirected stdin can never mean "yes".
 fn promptYesNo(io: Io) bool {
     var buf: [64]u8 = undefined;
-    var r: Io.File.Reader = .init(.stdin(), io, &buf);
+    var r: Io.File.Reader = .init(wazmrt.stdio.stdin(), io, &buf);
     const line = r.interface.takeDelimiterExclusive('\n') catch return false;
     const t = std.mem.trim(u8, line, " \t\r");
     return t.len > 0 and (t[0] == 'y' or t[0] == 'Y');
@@ -1631,7 +1678,7 @@ fn verifyGate(
     if (embedded_root_key) |root| switch (wazmrt.sign.verify(bytes, root)) {
         .authenticated => return true, // signed by the trusted root; skip the pin check
         .tampered => {
-            try out.print("refusing to run {s}: signed by the trusted key but the bytes do not match (tampered or corrupt)\n", .{path});
+            try diagOut(out).print("refusing to run {s}: signed by the trusted key but the bytes do not match (tampered or corrupt)\n", .{path});
             return false;
         },
         .foreign, .unsigned => {}, // no trusted signature → fall through to the pin check
@@ -1657,7 +1704,7 @@ fn verifyGate(
     // there nobody asked for a DB.
     const db_text: ?[]const u8 = if (pins_flag) |p|
         Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(1 << 20)) catch |e| {
-            try out.print("error: cannot read pin DB '{s}': {s}\n", .{ p, @errorName(e) });
+            try diagOut(out).print("error: cannot read pin DB '{s}': {s}\n", .{ p, @errorName(e) });
             return false;
         }
     else
@@ -1670,7 +1717,7 @@ fn verifyGate(
         explicit = wazmrt.pin.modeFromDb(text);
         db = wazmrt.pin.Db.parse(arena, text) catch |e| {
             // A corrupt/truncated DB fails CLOSED — never silently "not listed".
-            try out.print("error: pin DB '{s}' is corrupt ({s}); refusing to run\n", .{ db_path, @errorName(e) });
+            try diagOut(out).print("error: pin DB '{s}' is corrupt ({s}); refusing to run\n", .{ db_path, @errorName(e) });
             return false;
         };
     }
@@ -1681,7 +1728,7 @@ fn verifyGate(
         // extra strictness was dropped without a word — the opposite posture to
         // `pin.modeFromDb`, which was fixed to fail closed in the 5th pass.
         const m = wazmrt.pin.modeFromStr(mv) orelse {
-            try out.print("error: --verify '{s}': expected off, warn or enforce\n", .{mv});
+            try diagOut(out).print("error: --verify '{s}': expected off, warn or enforce\n", .{mv});
             return false;
         };
         explicit = wazmrt.pin.stricter(explicit orelse .off, m);
@@ -1708,7 +1755,7 @@ fn verifyGate(
             // block with --no-verify (or via an explicit `# mode: off`). Note the
             // override so it is never silent.
             if (would_block and opt_out)
-                try out.print("warning: running unverified module {s} (sha256 {s}) — --no-verify\n", .{ path, &hex });
+                try diagOut(out).print("warning: running unverified module {s} (sha256 {s}) — --no-verify\n", .{ path, &hex });
             return true;
         },
         .deny => {
@@ -1717,14 +1764,14 @@ fn verifyGate(
                 .warn => "unpinned; no TTY to confirm — pass --no-verify to allow",
                 .off => unreachable, // `off` never denies
             } else "unsigned and not pinned — sign it, pin it, or pass --no-verify to allow on your own machine";
-            try out.print("refusing to run unverified module: {s}\n  sha256 {s}\n  (not in pin DB {s}; {s})\n", .{ path, &hex, db_path, why });
+            try diagOut(out).print("refusing to run unverified module: {s}\n  sha256 {s}\n  (not in pin DB {s}; {s})\n", .{ path, &hex, db_path, why });
             return false;
         },
         .prompt => {
-            try out.print("module is unverified (not pinned): {s}\n  sha256 {s}\nproceed? [y/N] ", .{ path, &hex });
-            try out.flush();
+            try diagOut(out).print("module is unverified (not pinned): {s}\n  sha256 {s}\nproceed? [y/N] ", .{ path, &hex });
+            try diagOut(out).flush();
             if (promptYesNo(io)) return true;
-            try out.print("aborted.\n", .{});
+            try diagOut(out).print("aborted.\n", .{});
             return false;
         },
     }
@@ -1788,11 +1835,12 @@ fn printInvalidity(out: *Io.Writer, e: anyerror) !void {
 /// signature of a wasm-ld stub, and the name says which import it stubbed.
 fn printTrap(
     arena: std.mem.Allocator,
-    out: *Io.Writer,
+    out_or_test: *Io.Writer,
     module: *const wazmrt.Module,
     inst: *const wazmrt.interp.Instance,
     e: anyerror,
 ) !void {
+    const out = diagOut(out_or_test);
     try out.print("trap: {s}\n", .{@errorName(e)});
     // The iteration budget is the one trap whose name does not tell the user what
     // to DO, and it is the one most likely to be hit by accident, so it gets a
@@ -1859,12 +1907,12 @@ fn runWasi(
     const interp = wazmrt.interp;
 
     var stderr_buffer: [4096]u8 = undefined;
-    var stderr_file_writer: Io.File.Writer = .init(.stderr(), io, &stderr_buffer);
-    const err_w = &stderr_file_writer.interface;
+    var stderr_file_writer: Io.File.Writer = .init(wazmrt.stdio.stderr(), io, &stderr_buffer);
+    const err_w = diag_writer orelse &stderr_file_writer.interface;
     defer err_w.flush() catch {};
 
     var stdin_buffer: [4096]u8 = undefined;
-    var stdin_file_reader: Io.File.Reader = .init(.stdin(), io, &stdin_buffer);
+    var stdin_file_reader: Io.File.Reader = .init(wazmrt.stdio.stdin(), io, &stdin_buffer);
 
     // No seed: `random_get` is a CSPRNG seeded lazily from OS entropy inside
     // `Wasi` (it used to be a timestamp-seeded Xoshiro256++). See `Wasi.csprng`.
@@ -1895,7 +1943,7 @@ fn runWasi(
         }
         if (std.mem.eql(u8, flag, "--max-memory") and rest.len >= 2) {
             max_memory = parseSize(rest[1]) orelse {
-                try out.print("error: --max-memory '{s}': expected a size like 512M or 2G\n", .{rest[1]});
+                try diagOut(out).print("error: --max-memory '{s}': expected a size like 512M or 2G\n", .{rest[1]});
                 return 1;
             };
             rest = rest[2..];
@@ -1903,7 +1951,7 @@ fn runWasi(
         }
         if (std.mem.eql(u8, flag, "--max-table-elems") and rest.len >= 2) {
             max_table_elems = parseSize(rest[1]) orelse {
-                try out.print("error: --max-table-elems '{s}': expected a count like 1M or 100000\n", .{rest[1]});
+                try diagOut(out).print("error: --max-table-elems '{s}': expected a count like 1M or 100000\n", .{rest[1]});
                 return 1;
             };
             rest = rest[2..];
@@ -1911,7 +1959,7 @@ fn runWasi(
         }
         if (std.mem.eql(u8, flag, "--max-gc-bytes") and rest.len >= 2) {
             max_gc_bytes = parseSize(rest[1]) orelse {
-                try out.print("error: --max-gc-bytes '{s}': expected a size like 256M or 1G\n", .{rest[1]});
+                try diagOut(out).print("error: --max-gc-bytes '{s}': expected a size like 256M or 1G\n", .{rest[1]});
                 return 1;
             };
             rest = rest[2..];
@@ -1925,12 +1973,12 @@ fn runWasi(
             // 2026-09-21). A malformed spelling must not come back as `FileNotFound`.
             if (validateHostPath(host, host_platform)) |bad| {
                 switch (bad) {
-                    .empty => try out.print("error: {s}: the host path is empty\n", .{flag}),
-                    .bare_relative => try out.print(
+                    .empty => try diagOut(out).print("error: {s}: the host path is empty\n", .{flag}),
+                    .bare_relative => try diagOut(out).print(
                         "error: {s} '{s}': a relative host path must start with './' or '../' — write './{s}'\n",
                         .{ flag, host, host },
                     ),
-                    .drive_relative => try out.print(
+                    .drive_relative => try diagOut(out).print(
                         "error: {s} '{s}': drive-relative — a drive needs a separator after the colon, as in '{c}:/{s}'\n",
                         .{ flag, host, host[0], host[2..] },
                     ),
@@ -1942,7 +1990,7 @@ fn runWasi(
                 wazmrt.wasi.readOnlyRights
             else if (allow_symlink) wazmrt.wasi.allRights else wazmrt.wasi.readWriteRights;
             _ = wasi.addPreopen(host, guest, rmask) catch |e| {
-                try out.print("error: {s} '{s}': {s}\n", .{ flag, host, @errorName(e) });
+                try diagOut(out).print("error: {s} '{s}': {s}\n", .{ flag, host, @errorName(e) });
                 // 🩹 A HINT on an already-failing path — not an interpretation of valid input, so
                 // `v14`'s "no looks like" is untouched: the command has already errored and only
                 // the message changes. Git Bash rewrites `--dir ./data:/m` to `.\data;M:\` before
@@ -1950,7 +1998,7 @@ fn runWasi(
                 // and cmd pass argv through verbatim), and the corrupted path in the error above
                 // reads as a wazmrt bug when it is the shell.
                 if (windows and std.mem.indexOfScalar(u8, spec, ';') != null) {
-                    try out.print(
+                    try diagOut(out).print(
                         "  note: '{s}' contains ';'. Git Bash converts POSIX-looking path lists in arguments.\n" ++
                             "        Use '::' as the separator (never converted), or set MSYS_NO_PATHCONV=1.\n",
                         .{spec},
@@ -1963,7 +2011,7 @@ fn runWasi(
         }
         if (std.mem.eql(u8, flag, "--env") and rest.len >= 2) {
             if (!try putEnv(arena, &environ, rest[1])) {
-                try out.print("error: --env '{s}': expected KEY=VALUE with a non-empty KEY\n", .{rest[1]});
+                try diagOut(out).print("error: --env '{s}': expected KEY=VALUE with a non-empty KEY\n", .{rest[1]});
                 return 1;
             }
             rest = rest[2..];
@@ -2042,7 +2090,7 @@ fn runFunction(
         if (e.type.kind() == .func and std.mem.eql(u8, e.name, name)) func_index = e.index;
     }
     const fi = func_index orelse {
-        try out.print("error: no exported function '{s}'\n", .{name});
+        try diagOut(out).print("error: no exported function '{s}'\n", .{name});
         return exit_failure;
     };
     // `fi` came from the export section, which the decoder does NOT cross-check
@@ -2052,11 +2100,11 @@ fn runFunction(
     // old `.?` was a null unwrap — undefined data in ReleaseFast, i.e. a segfault
     // from a 31-byte module. Fail loud instead.
     const ft = module.funcType(fi) orelse {
-        try out.print("error: export '{s}' names an out-of-range function index {d}\n", .{ name, fi });
+        try diagOut(out).print("error: export '{s}' names an out-of-range function index {d}\n", .{ name, fi });
         return exit_failure;
     };
     if (arg_strings.len != ft.params.len) {
-        try out.print("error: '{s}' takes {d} arg(s), got {d}\n", .{ name, ft.params.len, arg_strings.len });
+        try diagOut(out).print("error: '{s}' takes {d} arg(s), got {d}\n", .{ name, ft.params.len, arg_strings.len });
         return exit_failure;
     }
 
@@ -2069,7 +2117,7 @@ fn runFunction(
             .f32 => interp.f32Value(@floatCast(try std.fmt.parseFloat(f64, s))),
             .f64 => interp.f64Value(try std.fmt.parseFloat(f64, s)),
             else => {
-                try out.print("error: unsupported parameter type {s}\n", .{@tagName(pt)});
+                try diagOut(out).print("error: unsupported parameter type {s}\n", .{@tagName(pt)});
                 return exit_failure;
             },
         };
@@ -2077,7 +2125,7 @@ fn runFunction(
 
     var inst: interp.Instance = undefined;
     inst.instantiate(arena, module) catch |e| {
-        try out.print("error: instantiate: {s}\n", .{@errorName(e)});
+        try diagOut(out).print("error: instantiate: {s}\n", .{@errorName(e)});
         return exit_failure;
     };
     defer inst.deinit();
@@ -2087,7 +2135,7 @@ fn runFunction(
     inst.max_iterations = max_iterations;
 
     inst.runStart() catch |e| {
-        try out.print("trap: start: ", .{});
+        try diagOut(out).print("trap: start: ", .{});
         try printTrap(arena, out, module, &inst, e);
         return exit_failure;
     };
@@ -2936,4 +2984,35 @@ test "review HARD-5: `wat x.wat -o <x.wat by any spelling>` is refused and the s
         const wasm = try tmp.dir.readFileAlloc(tio, name, arena, .limited(1024));
         try std.testing.expect(std.mem.startsWith(u8, wasm, "\x00asm"));
     }
+}
+
+// 🔒 Owner, 2026-12-02 ("we need to be able to write the output"): output that could not be written fails
+// the run and is named on stderr; a run that already failed keeps its code.
+test "output that could not be written fails the run, named on stderr" {
+    var buf: [256]u8 = undefined;
+    var w: Io.Writer = .fixed(&buf);
+    try std.testing.expectEqual(@as(u8, exit_failure), outputVerdict(0, error.BrokenPipe, null, &w));
+    try std.testing.expectEqualStrings("error: the output could not be written to stdout: the reader closed the pipe (BrokenPipe)\n", w.buffered());
+    w = .fixed(&buf);
+    try std.testing.expectEqual(@as(u8, 7), outputVerdict(7, error.NotOpenForWriting, null, &w)); // proc_exit(7) kept
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "not open for writing") != null);
+    w = .fixed(&buf);
+    try std.testing.expectEqual(@as(u8, exit_failure), outputVerdict(0, null, error.BrokenPipe, &w)); // stderr lost
+    try std.testing.expectEqual(@as(u8, 0), outputVerdict(0, null, null, &w));
+    try std.testing.expectEqualStrings("", w.buffered());
+}
+
+// 🔒 Diagnostics go to the diag writer (stderr in the CLI), never to the output stream.
+test "diagnostics go to stderr, not to the output" {
+    var obuf: [1024]u8 = undefined;
+    var ebuf: [1024]u8 = undefined;
+    var o: Io.Writer = .fixed(&obuf);
+    var e: Io.Writer = .fixed(&ebuf);
+    diag_writer = &e;
+    defer diag_writer = null;
+    try reportUnknownFlag(&o, "--bogus", true);
+    try reportMisplacedHostFlag(&o, "--verify");
+    try std.testing.expectEqualStrings("", o.buffered());
+    try std.testing.expect(std.mem.startsWith(u8, e.buffered(), "error: unknown flag '--bogus'\n"));
+    try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "error: '--verify' came after a non-flag argument") != null);
 }

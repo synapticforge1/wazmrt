@@ -21,7 +21,8 @@ const run = () => {
   return { out: p.stdout.toString() + p.stderr.toString(), code: p.exitCode };
 };
 const green = (r: { out: string; code: number | null }) => {
-  const m = r.out.match(/Build Summary: (\d+)\/(\d+) steps succeeded; (\d+)\/(\d+) tests passed\s*$/m);
+  // When every test step is CACHED, zig prints no "tests passed" count — the steps alone then decide.
+  const m = r.out.match(/Build Summary: (\d+)\/(\d+) steps succeeded(?:; (\d+)\/(\d+) tests passed)?\s*$/m);
   return r.code === 0 && !!m && m[1] === m[2] && m[3] === m[4];
 };
 const base = run();

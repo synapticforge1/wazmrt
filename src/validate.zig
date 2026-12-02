@@ -228,6 +228,21 @@ pub const FailureSite = struct {
                 "invalid var_u64: integer too large",
             error.BadValType => "invalid value type",
             error.BadHeapType => "invalid heap type",
+            error.TypeIndexTooLarge => "type index greater than implementation limits",
+            error.BadBlockType => "invalid function type",
+            error.UnknownSubopcode => blk: {
+                const u = opcode.lastUnknownSub();
+                break :blk std.fmt.bufPrint(buf, "unknown 0x{x} subopcode: 0x{x}", .{ u.prefix, u.sub }) catch null;
+            },
+            error.LebOverflowI32 => if ((b orelse return null) & 0x80 != 0)
+                "invalid var_i32: integer representation too long"
+            else
+                "invalid var_i32: integer too large",
+            error.LebOverflowI64 => if ((b orelse return null) & 0x80 != 0)
+                "invalid var_i64: integer representation too long"
+            else
+                "invalid var_i64: integer too large",
+            error.LebOverflowS33 => "invalid var_s33: integer representation too long",
             else => null,
         };
     }
@@ -2996,6 +3011,117 @@ test "review 2026-12-02: an unknown type in a body, in wasm-tools' words" {
         try std.testing.expectEqual(@as(?u32, c[2]), s.offset);
         var buf: [64]u8 = undefined;
         try std.testing.expectEqualStrings(c[3], s.words(c[1], &buf).?);
+    }
+}
+
+// Review round 7 (basic, F4): a block typed by one of the three other bottom types — `nullfuncref` (0x73),
+// `nullexternref` (0x72), `nullexnref` (0x74) — is VALID (wasm-tools 1.263 accepts each); the block-type
+// reader knew only `nullref` (0x71) and refused them as an illegal opcode.
+// `(func (export "f") (result i32) block (result <bottom>) ref.null <bottom heap> end drop i32.const 1)`.
+test "review round 7: a block typed nullfuncref / nullexternref / nullexnref is valid" {
+    for ([_]u8{ 0x73, 0x72, 0x74 }) |b| {
+        const bytes = types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++
+            [_]u8{ 0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00 } ++
+            [_]u8{ 0x0a, 0x0c, 0x01, 0x0a, 0x00, 0x02, b, 0xd0, b, 0x0b, 0x1a, 0x41, 0x01, 0x0b };
+        var m = try Module.decode(std.testing.allocator, &bytes);
+        defer m.deinit();
+        try validate(std.testing.allocator, &m); // all features (the default)
+    }
+}
+
+// Review round 7, below-floor items in BODIES and the feature gate on instruction types. Every offset and
+// set of words: wasm-tools 1.263 (`validate -f all`, or `-f wasm2` for the gate) on these bytes.
+test "review round 7: body heap and block types in wasm-tools' words, and --features on the types an instruction carries" {
+    const head = types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++
+        [_]u8{ 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00 };
+    const Case = struct { []const u8, anyerror, u32, []const u8 };
+    const cases = [_]Case{
+        // F7: a bad heap code after `0x63` in a block type (25) or `select t` (32) is "invalid value
+        // type"; after `ref.null` it stays "invalid heap type" (24).
+        .{ &(head ++ [_]u8{ 0x0a, 0x08, 0x01, 0x06, 0x00, 0x02, 0x63, 0x7f, 0x0b, 0x0b }), error.BadValType, 25, "invalid value type" },
+        .{ &(head ++ [_]u8{ 0x0a, 0x0f, 0x01, 0x0d, 0x00, 0x41, 0x00, 0x41, 0x00, 0x41, 0x00, 0x1c, 0x01, 0x63, 0x7f, 0x1a, 0x0b }), error.BadValType, 32, "invalid value type" },
+        .{ &(head ++ [_]u8{ 0x0a, 0x07, 0x01, 0x05, 0x00, 0xd0, 0x7f, 0x1a, 0x0b }), error.BadHeapType, 24, "invalid heap type" },
+        // Block types as wasm-tools reads them: a one-byte code that is no value type (24); an over-long
+        // `ff 7f` — i32's code in two bytes, which was ACCEPTED as i32 — "invalid function type" (26).
+        .{ &(head ++ [_]u8{ 0x0a, 0x07, 0x01, 0x05, 0x00, 0x02, 0x60, 0x0b, 0x0b }), error.BadValType, 24, "invalid value type" },
+        .{ &(head ++ [_]u8{ 0x0a, 0x08, 0x01, 0x06, 0x00, 0x02, 0xff, 0x7f, 0x0b, 0x0b }), error.BadBlockType, 26, "invalid function type" },
+        // `select (result <0x58>)`: an internal non-null tag, not a one-byte value type — it was ACCEPTED,
+        // under every feature list (found by the gate sweep); wasm-tools refuses it at the byte (26).
+        .{ &(head ++ [_]u8{ 0x0a, 0x09, 0x01, 0x07, 0x00, 0x00, 0x1c, 0x01, 0x58, 0x1a, 0x0b }), error.BadValType, 26, "invalid value type" },
+        // An unknown prefixed sub-opcode, named at its PREFIX with the sub-opcode's value (23): 0xFB 0x7f,
+        // and 0xFD `ff 0b`, a 2-byte LEB = 0x5ff.
+        .{ &(head ++ [_]u8{ 0x0a, 0x06, 0x01, 0x04, 0x00, 0xfb, 0x7f, 0x0b }), error.UnknownSubopcode, 23, "unknown 0xfb subopcode: 0x7f" },
+        .{ &(head ++ [_]u8{ 0x0a, 0x06, 0x01, 0x04, 0x00, 0xfd, 0xff, 0x0b }), error.UnknownSubopcode, 23, "unknown 0xfd subopcode: 0x5ff" },
+        // `i32.const` whose 5th byte does not sign-extend: var_i32's "integer too large", at that byte (28).
+        .{ &(head ++ [_]u8{ 0x0a, 0x0b, 0x01, 0x09, 0x00, 0x41, 0x80, 0x80, 0x80, 0x80, 0x70, 0x1a, 0x0b }), error.LebOverflowI32, 28, "invalid var_i32: integer too large" },
+        // F1 in a body: `ref.null` of an index past 2^20, just past the index (28).
+        .{ &(head ++ [_]u8{ 0x0a, 0x0a, 0x01, 0x08, 0x00, 0xd0, 0x80, 0x92, 0xf4, 0x01, 0x1a, 0x0b }), error.TypeIndexTooLarge, 28, "type index greater than implementation limits" },
+    };
+    for (cases) |c| {
+        var m = try Module.decode(std.testing.allocator, c[0]);
+        defer m.deinit();
+        try std.testing.expectError(c[1], validate(std.testing.allocator, &m));
+        const s = lastFailureSite();
+        try std.testing.expectEqual(@as(?u32, c[2]), s.offset);
+        var buf: [64]u8 = undefined;
+        try std.testing.expectEqualStrings(c[3], s.words(c[1], &buf).?);
+    }
+
+    // The gate: each module is VALID under all features; under `wasm2` (reference types, no gc, no
+    // exceptions) wasm-tools refuses it, and so does wazmrt now, naming the proposal.
+    var wbuf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&wbuf);
+    const wasm2 = try features.parseFeatures("wasm2", .{}, &w);
+    const Gate = struct { []const u8, features.Feature };
+    const gated = [_]Gate{
+        // `block (result nullref) unreachable end drop`, and with nullfuncref (0x73), nullexnref (0x74).
+        .{ &(head ++ [_]u8{ 0x0a, 0x09, 0x01, 0x07, 0x00, 0x02, 0x71, 0x00, 0x0b, 0x1a, 0x0b }), .gc },
+        .{ &(head ++ [_]u8{ 0x0a, 0x09, 0x01, 0x07, 0x00, 0x02, 0x73, 0x00, 0x0b, 0x1a, 0x0b }), .gc },
+        .{ &(head ++ [_]u8{ 0x0a, 0x09, 0x01, 0x07, 0x00, 0x02, 0x74, 0x00, 0x0b, 0x1a, 0x0b }), .exceptions },
+        // `ref.null none` / `ref.null exn` (the heap type `ref.null` carries), and `select (result anyref)`.
+        .{ &(head ++ [_]u8{ 0x0a, 0x07, 0x01, 0x05, 0x00, 0xd0, 0x71, 0x1a, 0x0b }), .gc },
+        .{ &(head ++ [_]u8{ 0x0a, 0x07, 0x01, 0x05, 0x00, 0xd0, 0x69, 0x1a, 0x0b }), .exceptions },
+        .{ &(head ++ [_]u8{ 0x0a, 0x09, 0x01, 0x07, 0x00, 0x00, 0x1c, 0x01, 0x6e, 0x1a, 0x0b }), .gc },
+    };
+    for (gated) |g| {
+        var m = try Module.decode(std.testing.allocator, g[0]);
+        defer m.deinit();
+        try validate(std.testing.allocator, &m); // valid with every feature
+        try std.testing.expectError(error.DisabledProposal, validateWith(std.testing.allocator, &m, wasm2));
+        try std.testing.expectEqual(@as(?features.Feature, g[1]), lastFailureSite().disabled_proposal);
+    }
+}
+
+// 🔒 Review round 8 (R8-B1, R8-B2), each verdict read from wasm-tools 1.263 `--features` on these bytes.
+test "review round 8: a type-index block type needs multi-value; a non-null (ref noexn) is exceptions'" {
+    const head = types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++
+        [_]u8{ 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00 };
+    var wbuf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&wbuf);
+    const wasm1 = try features.parseFeatures("wasm1", .{}, &w);
+    const wasm2 = try features.parseFeatures("wasm2", .{}, &w);
+    const wasm2_gc = try features.parseFeatures("wasm2,gc", .{}, &w);
+    const wasm2_exn = try features.parseFeatures("wasm2,exceptions", .{}, &w);
+
+    // R8-B1: `block (type 0) end` — any type-index block type, even `[] -> []`, is multi-value's.
+    {
+        var m = try Module.decode(std.testing.allocator, &(head ++ [_]u8{ 0x0a, 0x07, 0x01, 0x05, 0x00, 0x02, 0x00, 0x0b, 0x0b }));
+        defer m.deinit();
+        try std.testing.expectError(error.DisabledProposal, validateWith(std.testing.allocator, &m, wasm1));
+        try std.testing.expectEqual(@as(?features.Feature, .multi_value), lastFailureSite().disabled_proposal);
+        try validateWith(std.testing.allocator, &m, wasm2);
+    }
+    // R8-B2: a non-null `(ref noexn)` (`64 74`) as a block type and as a local: exceptions', not gc's.
+    const shapes = [_][]const u8{
+        &(head ++ [_]u8{ 0x0a, 0x0a, 0x01, 0x08, 0x00, 0x02, 0x64, 0x74, 0x00, 0x0b, 0x1a, 0x0b }),
+        &(head ++ [_]u8{ 0x0a, 0x07, 0x01, 0x05, 0x01, 0x01, 0x64, 0x74, 0x0b }),
+    };
+    for (shapes) |b| {
+        var m = try Module.decode(std.testing.allocator, b);
+        defer m.deinit();
+        try std.testing.expectError(error.DisabledProposal, validateWith(std.testing.allocator, &m, wasm2_gc));
+        try std.testing.expectEqual(@as(?features.Feature, .exceptions), lastFailureSite().disabled_proposal);
+        try validateWith(std.testing.allocator, &m, wasm2_exn);
     }
 }
 

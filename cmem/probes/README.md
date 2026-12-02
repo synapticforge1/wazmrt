@@ -20,6 +20,7 @@ shell, never Git Bash**: MSYS rewrites `./data:/m` into `.\data;M:\` before the 
 | `c50-limits.ts` | letter C50 item 2: ten modules past wasmrt's decode limits, to measure each limit's memory cost | `bun c50-limits.ts <out-dir>`, then `wazmrt <module>` and its peak memory |
 | `c50-words.ts` + `c50-words-seed.wat` | C50 item 3: one-byte corruptions through wazmrt and wasm-tools | `bun c50-words.ts <wazmrt> <out-dir> <seeds…>` → `report.tsv` |
 | `c62-depth-memories.ts` | letter C62: a deep subtype chain × calls, and 3,000,000 memories | `bun c62-depth-memories.ts <out-dir> [N] [M] [K]` |
+| `const-expr-cost.ts` | what decoding constant expressions while parsing costs: 10,000,000 element items and 1,000,000 globals through the summary mode (2026-12-02, ReleaseSmall: items 1,051 → 1,173 ms, 215 MiB both; globals within noise) | `bun cmem/probes/const-expr-cost.ts <out-dir> <wazmrt> [N] [K]`, once per build |
 | `zig-mutants.ts` | the Zig mutation runner: does each test fail for the guard a mutant removes (`zig build test`)? Lists in `../review-mutants/` | `bun cmem/probes/zig-mutants.ts . cmem/review-mutants/<list>.json` (repo root) |
 | `argv-echo.ts` | prints its own argv as JSON, so you measure the SHELL, not wazmrt | `bun argv-echo.ts <args…>` from each shell |
 | `bash-argv.ts` | hands a typed line to a real `bash` and reports what arrived | `bun bash-argv.ts <abs path to argv-echo.ts>` |

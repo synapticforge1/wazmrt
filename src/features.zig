@@ -363,7 +363,9 @@ fn valTypeNeeds(vt: types.ValType) TypeNeeds {
         .v128 => rule_v128,
         .funcref, .externref => rule_func_extern,
         .funcref_nn, .externref_nn => rule_func_extern_nn,
-        .exnref, .nullexnref, .exnref_nn => rule_exn,
+        // ⚠️ All FOUR forms (D2: "(ref null? exn), (ref null? noexn)"). `.nullexnref_nn` was missing
+        // until review round 8 (R8-B2), so a non-null `(ref noexn)` fell to `else` and was gc's.
+        .exnref, .nullexnref, .exnref_nn, .nullexnref_nn => rule_exn,
         // The `any` hierarchy, its bottoms, the other bottoms, and their non-null forms.
         else => rule_gc,
     };
@@ -912,10 +914,65 @@ pub fn firstViolation(gpa: std.mem.Allocator, module: *const Module, fs: Set) !?
             requireEach(fs, instrNeeds(instr), &found) catch return found;
             // The opcode's own proposal is only half of it — see `immIsExact`.
             if (immIsExact(instr.imm)) require(fs, .custom_descriptors, &found) catch return found;
+            requireImmTypes(fs, instr.imm, &found) catch return found;
         }
     }
 
     return null;
+}
+
+/// 🚨 **The TYPES an instruction carries are gated like every other place a type can live** (review
+/// round 7, re-check B-F1; pre-existing): a block type, a typed `select`'s results, a `try_table`'s block
+/// type and `ref.null`'s heap type were never walked, so `block (result nullref)` or `ref.null none` ran
+/// under `--features wasm2` — measured — where wasm-tools 1.263 refuses ("heap types not supported
+/// without the gc feature"). The same hole as the locals above: a place a gated type can live that no
+/// walk visited.
+fn requireImmTypes(fs: Set, imm: opcode.Imm, found: *?Feature) Error!void {
+    switch (imm) {
+        .block_type => |bt| try requireBlockType(fs, bt, found),
+        .try_table => |tt| try requireBlockType(fs, tt.block_type, found),
+        .select_types => |ts| for (ts) |t| switch (t) {
+            .value => |v| try requireValType(fs, v, found),
+            .ref => |rt| try requireRefType(fs, rt, found),
+        },
+        .ref_type => |rt| try requireRefType(fs, rt, found),
+        else => {},
+    }
+}
+
+fn requireBlockType(fs: Set, bt: opcode.BlockType, found: *?Feature) Error!void {
+    switch (bt) {
+        .value => |v| try requireValType(fs, v, found),
+        .ref => |rt| try requireRefType(fs, rt, found),
+        .empty => {},
+        // A block typed by a function-type INDEX is multi-value's, whatever that type's shape:
+        // wasm-tools 1.263 refuses `block (type 0)` under mvp / wasm1 even for `[] -> [i32]`
+        // ("blocks, loops, and ifs may only produce a resulttype when multi-value is not
+        // enabled"). Review round 8, R8-B1.
+        .type_index => try require(fs, .multi_value, found),
+    }
+}
+
+/// A decoded `(ref null? ht)` judged as the value type it names. A concrete index needs only its family
+/// rule (the type itself was judged with the type section); `exact` is `immIsExact`'s.
+fn requireRefType(fs: Set, rt: opcode.RefType, found: *?Feature) Error!void {
+    const n = rt.nullable;
+    const vt: types.ValType = switch (rt.heap) {
+        .concrete => return requireTypeNeeds(fs, rule_concrete, found),
+        .func => if (n) .funcref else .funcref_nn,
+        .extern_ => if (n) .externref else .externref_nn,
+        .any => if (n) .anyref else .anyref_nn,
+        .eq => if (n) .eqref else .eqref_nn,
+        .i31 => if (n) .i31ref else .i31ref_nn,
+        .@"struct" => if (n) .structref else .structref_nn,
+        .array => if (n) .arrayref else .arrayref_nn,
+        .none => if (n) .nullref else .nullref_nn,
+        .nofunc => if (n) .nullfuncref else .nullfuncref_nn,
+        .noextern => if (n) .nullexternref else .nullexternref_nn,
+        .exn => if (n) .exnref else .exnref_nn,
+        .noexn => if (n) .nullexnref else .nullexnref_nn,
+    };
+    try requireValType(fs, vt, found);
 }
 
 // ⚠️ COVERAGE PIN — see the file header. `opFeature` ends in `else => null`, so a newly added

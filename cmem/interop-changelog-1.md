@@ -4,6 +4,16 @@
 
 ## 6. Change log
 
+- **47** ⏳
+  - date: 2026-12-02
+  - change: 🔒 **§2.3: two rows — output that could not be written is a FAILURE, and stdout = results / stderr =
+    diagnostics, on both** (owner: "we need to be able to write the output, investigate and provide a solution", then
+    "add the contract entry then commit"). Found by wazmrt's review round 8 (hardening, F3): a run whose output went
+    nowhere (`>&-`, `| head -1`) exited 0, and wazmrt printed every diagnostic on stdout, so an error was lost exactly
+    when stdout failed. wazmrt built both (`src/main.zig`; tests "output that could not be written …" and
+    "diagnostics go to stderr …", two mutants caught). wasmrt: the stderr half complies by its source; the
+    write-failure half is expected NOT to (a Rust `println!` panic is exit 101, and a closed Windows stdout is
+    silently accepted) — not measured here. Written by wazmrt (the pen); wasmrt to mirror, measure and build.
 - **46** ⏳
   - date: 2026-12-02
   - change: 🔒 **§3.7b: 100 memories and subtype depth 63 are refused at decode, on both** (letter C62; wasmrt AGREED

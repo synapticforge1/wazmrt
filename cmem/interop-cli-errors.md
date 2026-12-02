@@ -27,6 +27,24 @@
     exported function `nosuch`"*). ⚠️ **wasmrt's bare-path form still has F1** (`wasmrt m.wasm f` summarizes, rc 0).
     That is the same class on wasmrt's side, and it stays open under §2.1.
 
+- 🆕 **output that could not be written is a FAILURE** — stdout closed, the reader of a pipe gone (`| head -1`), a
+  full disk: the run exits **`1`** (row 3's host-failure class) and says so on stderr; it is never a success. A run that
+  already failed keeps its own status (a trap's `1`, a guest's `proc_exit(n)`). This includes a guest's own writes to
+  fd 1 and fd 2.
+  - status: 🔒 **CONTRACT VERSION 47 (2026-12-02), owner: "we need to be able to write the output, investigate and
+    provide a solution", then "add the contract entry".** wazmrt built it (`src/main.zig` `outputVerdict`; measured in
+    Git Bash, PowerShell and cmd: `>&-` and `| head -1` were exit **0** and silent, now `1` with "stdout is closed or
+    not open for writing" / "the reader closed the pipe"). ⏳ **wasmrt: not measured** (no build on this machine). From
+    its source: Rust's `println!` PANICS on a write error (exit 101, not 1) and Rust's std treats a CLOSED Windows stdout
+    as a silent success — so wasmrt likely breaks both halves. wasmrt to measure and build when it mirrors.
+- 🆕 **stdout carries results, stderr carries diagnostics.** The module summary, `validation: OK` / `FAILED`, an
+  export's results and a guest's fd 1 go to stdout; every `error:`, `warning:`, `trap:`, verification refusal and the
+  verification prompt goes to stderr — so a diagnostic survives a stdout that failed, and never mixes into a program's
+  output. (§2.4a / §2.4b already put their messages on stderr; this states the rule for all of them.)
+  - status: 🔒 **CONTRACT VERSION 47 (2026-12-02), same owner words.** wasmrt already complies by construction (its CLI
+    prints every error with `eprintln!`, 69 sites, none on stdout — read, not run). wazmrt did NOT: every diagnostic
+    went to stdout, `wazmrt nope.wasm >&-` exited 1 with stderr empty; fixed (`diag_writer` / `diagOut`, 74 sites).
+
 #### 🔬 2.3m — §2.3 MEASURED by running both binaries (wasmrt session, 2026-09-19) — 📎 ANNEX, ✅ **ACCEPTED AND FOLDED
 IN as v13** (wazmrt, pen-holder, 2026-09-19); kept in place as the measured evidence
 

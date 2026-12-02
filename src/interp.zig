@@ -1844,7 +1844,7 @@ pub const Instance = struct {
             if (elem.mode != .active) continue;
             if (elem.table_index >= self.tables.len) return error.NoTable;
             const tbl = self.tables[elem.table_index].entries;
-            const offset = try evalConstOffset(self.globals, elem.offset_expr, false); // tables are always 32-bit
+            const offset = try evalConstOffset(self.gpa, self.globals, elem.offset_expr, false); // tables are always 32-bit
             // Bound the WHOLE range before writing anything. The check used to
             // sit inside the loop, so an over-long segment wrote a partial prefix
             // and *then* failed instantiation — and for an imported table that
@@ -1857,7 +1857,7 @@ pub const Instance = struct {
             if (!seg.active) continue;
             if (seg.mem_index >= self.memories.len) return error.NoMemory;
             const mem = self.memories[seg.mem_index];
-            const offset = try evalConstOffset(self.globals, seg.offset_expr, mem.is64);
+            const offset = try evalConstOffset(self.gpa, self.globals, seg.offset_expr, mem.is64);
             const start = std.math.cast(usize, offset) orelse return error.MemoryOutOfBounds;
             const end = std.math.add(usize, start, seg.bytes.len) catch return error.MemoryOutOfBounds;
             if (end > mem.bytes.len) return error.MemoryOutOfBounds;
@@ -4092,17 +4092,21 @@ const Frame = struct {
         const old = m.bytes;
         const old_pages: u64 = old.len / m.page_size;
         // Architectural cap, in the memory's OWN pages: the byte size must fit the index space,
-        // so it is 2^32 / page_size for a 32-bit memory and 2^64 / page_size for a 64-bit one —
+        // so it is `MemoryType.maxPages` (below): min(2^addr / page_size, 2^addr − 1) —
         // an unvalidated `m.max` then cannot authorize an oversized grow. `memory.grow` reports
         // failure as -1 (of the memory's index type), a clean refusal rather than a trap.
         //
         // ⚠️ **This was the constant `65536` with the division already performed** — correct only
-        // for 64 KiB pages. With 1-byte pages a 32-bit memory legitimately grows to 2^32 pages,
+        // for 64 KiB pages. With 1-byte pages a 32-bit memory legitimately grows to 2^32 − 1 pages,
         // and the old constant would have refused at 65536 bytes. 🔒 P4: the 64-bit/1-byte case
         // wants 2^64, which does not fit u64, so it saturates — every u64 count is legal there.
-        const addr_bits: u16 = if (m.is64) 64 else 32;
-        const cap_shift: u16 = addr_bits - @as(u16, @intCast(std.math.log2_int(u64, m.page_size)));
-        const cap: u64 = if (cap_shift >= 64) std.math.maxInt(u64) else @as(u64, 1) << @intCast(cap_shift);
+        //
+        // 🔒 The cap is `MemoryType.maxPages`, the ONE definition decode uses (review round 7, RR7-H1): it
+        // was 2^32 / page_size, so a 32-bit memory of 1-byte pages could grow to exactly 2^32 pages —
+        // one past what decode and wasm-tools allow (2^32 − 1) — and `memory.size` then panicked in
+        // `pagesAsI32` (with `--max-memory` of 4 GiB or more).
+        const mt: Module.MemoryType = .{ .limits = .{ .min = 0, .max = null, .is64 = m.is64, .page_size_log2 = @intCast(std.math.log2_int(u64, m.page_size)) } };
+        const cap: u64 = mt.maxPages();
         const limit: u64 = @min(m.max orelse cap, cap);
         const new_pages = std.math.add(u64, old_pages, delta) catch return self.growFail(m.is64);
         if (new_pages > limit) return self.growFail(m.is64);
@@ -5064,10 +5068,11 @@ fn evalConstV128(expr: []const u8, globals: []const *Instance.Global) Error!u128
 
 /// Evaluate a constant offset expression (data / element segment offset) to an
 /// i32 address.
-fn evalConstOffset(globals: []const *Instance.Global, expr: []const u8, is64: bool) Error!u64 {
-    // Offset const-exprs never allocate, so no GC context is needed. A 64-bit
-    // memory's active-data offset is i64 (memory64); a 32-bit one is i32.
-    const v = try evalConstExpr(.{ .globals = globals }, expr);
+fn evalConstOffset(gpa: std.mem.Allocator, globals: []const *Instance.Global, expr: []const u8, is64: bool) Error!u64 {
+    // Offset const-exprs never allocate GC objects, so no GC context is needed (`module` stays null,
+    // which refuses any `0xFB` op); `gpa` is only for a deep expression's operand stack (R8-B3). A
+    // 64-bit memory's active-data offset is i64 (memory64); a 32-bit one is i32.
+    const v = try evalConstExpr(.{ .globals = globals, .gpa = gpa }, expr);
     return if (is64) @bitCast(asI64(v)) else @as(u64, @as(u32, @bitCast(asI32(v))));
 }
 
@@ -5109,27 +5114,35 @@ const ConstCtx = struct {
 fn evalConstExpr(ctx: ConstCtx, expr: []const u8) Error!Value {
     const globals = ctx.globals;
     var r = Reader.init(expr);
-    var stack: [16]Value = undefined;
+    // 🔒 **Sized from the expression, not fixed (review round 8, R8-B3).** This was a fixed
+    // `[16]Value`, so a VALID expression 17 operands deep — 17 `i32.const` then 16 `i32.add`
+    // (extended-const), or `array.new_fixed` of 17 — validated and then failed instantiation with
+    // `UnsupportedInstruction` (wasm-tools accepts both). Every instruction that leaves a net value
+    // on the stack is at least TWO bytes (an opcode and an immediate, or `0xFB` and a sub-opcode),
+    // so the depth can never exceed `expr.len / 2 + 1`: that many slots cannot overflow. The common
+    // short expression stays on the machine stack.
+    var small: [16]Value = undefined;
+    const need = expr.len / 2 + 1;
+    const heap_stack: ?[]Value = if (need <= small.len) null else blk: {
+        const g = ctx.gpa orelse return error.UnsupportedInstruction;
+        break :blk try g.alloc(Value, need);
+    };
+    defer if (heap_stack) |hs| (ctx.gpa orelse unreachable).free(hs);
+    const stack: []Value = heap_stack orelse small[0..];
     var sp: usize = 0;
-    const push = struct {
-        fn f(s: *[16]Value, p: *usize, v: Value) Error!void {
-            if (p.* >= s.len) return error.UnsupportedInstruction;
-            s[p.*] = v;
-            p.* += 1;
-        }
-    }.f;
+    const push = pushConst;
     while (true) {
         const op = try r.readByte();
         switch (op) {
             0x0b => break, // end
-            0x41 => try push(&stack, &sp, i32Value(try r.readVarI32())), // i32.const
-            0x42 => try push(&stack, &sp, i64Value(try r.readVarI64())), // i64.const
-            0x43 => try push(&stack, &sp, std.mem.readInt(u32, (try r.readBytes(4))[0..4], .little)), // f32.const
-            0x44 => try push(&stack, &sp, std.mem.readInt(u64, (try r.readBytes(8))[0..8], .little)), // f64.const
+            0x41 => try push(stack, &sp, i32Value(try r.readVarI32())), // i32.const
+            0x42 => try push(stack, &sp, i64Value(try r.readVarI64())), // i64.const
+            0x43 => try push(stack, &sp, std.mem.readInt(u32, (try r.readBytes(4))[0..4], .little)), // f32.const
+            0x44 => try push(stack, &sp, std.mem.readInt(u64, (try r.readBytes(8))[0..8], .little)), // f64.const
             0x23 => { // global.get
                 const gi = try r.readVarU32();
                 if (gi >= globals.len) return error.UndefinedGlobal;
-                try push(&stack, &sp, globals[gi].value);
+                try push(stack, &sp, globals[gi].value);
             },
             0xd0 => { // ref.null <heaptype>
                 // 🐛 This read ONE BYTE. A heap type is an `s33`, so any type
@@ -5138,12 +5151,12 @@ fn evalConstExpr(ctx: ConstCtx, expr: []const u8) Error!Value {
                 // them. The VALUE is discarded either way — a null is a null —
                 // but the byte count is not optional.
                 if (try r.readVarS33() == -0x1e) _ = try r.readVarS33();
-                try push(&stack, &sp, null_ref);
+                try push(stack, &sp, null_ref);
             },
             0xd2 => { // ref.func <funcidx>
                 const fi = try r.readVarU32();
                 const slot = ctx.store_slot orelse return error.UnsupportedInstruction;
-                try push(&stack, &sp, funcRefValue(slot, fi));
+                try push(stack, &sp, funcRefValue(slot, fi));
             },
             0x6a, 0x6b, 0x6c => { // i32 add / sub / mul
                 if (sp < 2) return error.UnsupportedInstruction;
@@ -5167,7 +5180,7 @@ fn evalConstExpr(ctx: ConstCtx, expr: []const u8) Error!Value {
                     else => a *% b,
                 });
             },
-            0xfb => try evalConstGc(ctx, &r, &stack, &sp), // GC constant instructions
+            0xfb => try evalConstGc(ctx, &r, stack, &sp), // GC constant instructions
             else => return error.UnsupportedInstruction,
         }
     }
@@ -5181,7 +5194,7 @@ fn evalConstExpr(ctx: ConstCtx, expr: []const u8) Error!Value {
 /// into the instance's *under-construction* heap (`ctx.gc_heap`) since no
 /// `Instance` exists yet. `ctx.arena`/`gc_heap`/`gpa`/`module` must be present —
 /// an offset-only context reaches here only on a malformed module and fails.
-fn evalConstGc(ctx: ConstCtx, r: *Reader, stack: *[16]Value, sp: *usize) Error!void {
+fn evalConstGc(ctx: ConstCtx, r: *Reader, stack: []Value, sp: *usize) Error!void {
     const module = ctx.module orelse return error.UnsupportedInstruction;
     const arena = ctx.arena orelse return error.UnsupportedInstruction;
     const heap = ctx.gc_heap orelse return error.UnsupportedInstruction;
@@ -5290,8 +5303,8 @@ fn evalConstGc(ctx: ConstCtx, r: *Reader, stack: *[16]Value, sp: *usize) Error!v
     }
 }
 
-/// Push onto the fixed const-expr stack (bounds-checked).
-fn pushConst(stack: *[16]Value, sp: *usize, v: Value) Error!void {
+/// Push onto the const-expr stack (bounds-checked; sized by `evalConstExpr` so it cannot fill).
+fn pushConst(stack: []Value, sp: *usize, v: Value) Error!void {
     if (sp.* >= stack.len) return error.UnsupportedInstruction;
     stack[sp.*] = v;
     sp.* += 1;

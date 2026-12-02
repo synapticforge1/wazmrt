@@ -42,6 +42,9 @@ pub const validateWith = @import("validate.zig").validateWith;
 /// because a Zig error set carries no payload, so `error.TypeMismatch` alone cannot say which types.
 pub const lastFailureSite = @import("validate.zig").lastFailureSite;
 pub const FailureSite = @import("validate.zig").FailureSite;
+/// The process's stdin / stdout / stderr as `Io.File`s whose `nonblocking` flag matches the handle (an
+/// asynchronous pipe from Git Bash on Windows; see `stdio.zig`). Every stdio `Io.File` comes from here.
+pub const stdio = @import("stdio.zig");
 pub const interp = @import("interp.zig");
 /// Type identity and import matching ACROSS module boundaries — a concrete
 /// `(ref $t)` carries a module-local index, so linking two modules cannot compare

@@ -32,6 +32,10 @@ Which round each file belongs to (the file names drifted from the round numbers)
 | `mutants-r13-*.json` | round 11 |
 | `mutants-r14-c.json`, `mutants-r14-c-*.json` | round 12, class C (the runner's own verdicts; the tests class C added) |
 | `mutants-r15-round6-items.json` | the 2026-12-01 review's round-6 hardening items (`review-issues.md` § PAUSED): ZIG code, run by `cmem/probes/zig-mutants.ts`, not `tools/mutants.ts`; a mutant may make several edits (twin guards removed together) |
+| `mutants-r16-round7.json` | re-review round 7's fixes: RR7-H1 (`memory.grow`'s cap), F4 (three bottom block types), and the two test gaps basic found (`maxPages`' `- 1`, a 32-bit table's max ceiling); Zig, the same runner |
+| `mutants-r18-const-expr.json` | constant expressions decoded while parsing (owner: decode while parsing, keep the bytes), unknown sub-opcodes at their prefix, var_i32 / var_i64, the data section's flags vs an opcode; Zig, the same runner |
+| `mutants-r17-round7-below-floor.json` | round 7's below-floor fixes (F1 the 2^20 type-index limit, F2, F3 entry-level unknown types, F5, F6, F7), the block-type reader, `select`'s one-byte types, the feature gate on instruction types, and the Git Bash stdio fix; Zig, the same runner |
+| `mutants-r19-round8.json` | re-review round 8: R8-B1 (a type-index block type needs multi-value), R8-B2 (non-null `(ref noexn)` is exceptions'), R8-B3 (the constant-expression stack sized from the expression), R8-H1 (the C ABI flushes a WASI guest's output), R8-H2 (the C ABI's inherited stdin), the wording items (faults inside an expression, var_s33, after `exact`), and the CLI's output rules (unwritable output fails the run; diagnostics on stderr — contract v47); Zig, the same runner |
 
 ⚠️ **Until round 12, the runner counted ANY failing exit as "caught"** — a mutant that only broke a
 module's syntax would have read as caught. Every result line also printed bun's failing-test

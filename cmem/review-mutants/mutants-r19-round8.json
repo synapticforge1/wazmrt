@@ -1,0 +1,74 @@
+[
+  [
+    "bt-index-ungated",
+    "src/features.zig",
+    "        .type_index => try require(fs, .multi_value, found),",
+    "        .type_index => {},"
+  ],
+  [
+    "noexn-nn-to-gc",
+    "src/features.zig",
+    "        .exnref, .nullexnref, .exnref_nn, .nullexnref_nn => rule_exn,",
+    "        .exnref, .nullexnref, .exnref_nn => rule_exn,"
+  ],
+  [
+    "const-stack-fixed-16",
+    "src/interp.zig",
+    "    const need = expr.len / 2 + 1;",
+    "    const need: usize = 16;"
+  ],
+  [
+    "wasi-call-not-flushed",
+    "src/capi.zig",
+    "    // R8-H1: before the results are read, so an embedder that prints after the call sees the\n    // guest's output first.\n    flushStoreWasi(store) catch return errorf(\"wazmrt_func_call: the guest's WASI output could not be written\", .{});",
+    "    // R8-H1 removed."
+  ],
+  [
+    "wasi-stdin-ignored",
+    "src/capi.zig",
+    "    if (cfg.inherit_stdin) st.wasi.stdin = &st.in_reader.interface;",
+    "    _ = &st.in_reader;"
+  ],
+  [
+    "const-expr-words-by-section",
+    "src/Module.zig",
+    "    if (dg.what == .const_expr and !(err == error.BadValType and at == 0x62))",
+    "    if (false and dg.what == .const_expr and !(err == error.BadValType and at == 0x62))"
+  ],
+  [
+    "const-expr-not-noted",
+    "src/Module.zig",
+    "        const op = (opcode.decodeInstr(a, r) catch |e| return noteWith(d, .const_expr, 0, e)).op;",
+    "        const op = (try opcode.decodeInstr(a, r)).op;"
+  ],
+  [
+    "s33-at-start",
+    "src/Reader.zig",
+    "                self.mark = self.pos - 1;\n                return error.LebOverflowS33;",
+    "                return error.LebOverflowS33;"
+  ],
+  [
+    "s33-as-u32",
+    "src/Reader.zig",
+    "                return error.LebOverflowS33;",
+    "                return error.LebOverflow;"
+  ],
+  [
+    "exact-index-as-s33",
+    "src/Module.zig",
+    "        const inner = readHeapTypeRefEx(r, nullable, kinds, true) catch |e|\n            return if (e == error.LebOverflowS33) error.LebOverflow else e;",
+    "        const inner = try readHeapTypeRefEx(r, nullable, kinds, true);"
+  ],
+  [
+    "output-failure-ignored",
+    "src/main.zig",
+    "    if (out_err == null and err_err == null) return code;\n    return if (code == 0) exit_failure else code;",
+    "    _ = err_err;\n    return code;"
+  ],
+  [
+    "diagnostics-on-stdout",
+    "src/main.zig",
+    "    return diag_writer orelse out;",
+    "    return out;"
+  ]
+]

@@ -78,6 +78,14 @@ pub fn main(init: std.process.Init) !void {
     var over: usize = 0;
     var checked: usize = 0;
     var missing: usize = 0;
+    // 🔒 **A ceiling marked `ci` is graded only in CI** (owner, 2026-12-02: "leave it to the CI"). The static
+    // `.lib` is an unpadded archive that embeds the source and cache PATHS, so its size moves with the
+    // directory it was built in (+22 / +26 / +28 bytes between clones on one machine): a local exact
+    // ceiling was red on every run here, and a gate that is always red hides the overrun it exists to
+    // catch. GitHub Actions sets `CI=true`; CI builds in one fixed place and grades it. Locally the
+    // size is still MEASURED and printed, marked as not graded — never reported as OK.
+    const in_ci = if (init.environ_map.get("CI")) |v| std.mem.eql(u8, v, "true") else false;
+    var ci_only: usize = 0;
 
     try out.print("\n  Size gate ({s})\n", .{ceilings_path});
     try out.print("  {s:<14} {s:>10} {s:>10} {s:>10}\n", .{ "artifact", "actual", "ceiling", "delta" });
@@ -97,12 +105,24 @@ pub fn main(init: std.process.Init) !void {
             try out.print("size gate: malformed ceiling '{s}' for '{s}'\n", .{ num, name });
             return error.MalformedCeilings;
         };
+        const graded_in_ci_only = if (fields.next()) |flag| blk: {
+            if (!std.mem.eql(u8, flag, "ci")) {
+                try out.print("size gate: unknown flag '{s}' for '{s}' (the only flag is 'ci')\n", .{ flag, name });
+                return error.MalformedCeilings;
+            }
+            break :blk true;
+        } else false;
 
         const actual = sizeOf(io, arena, dirs, name) orelse {
             missing += 1;
             try out.print("  {s:<14} {s:>10}   ⚠️ NOT BUILT\n", .{ name, "-" });
             continue;
         };
+        if (graded_in_ci_only and !in_ci) {
+            ci_only += 1;
+            try out.print("  {s:<14} {d:>10} {d:>10} {s:>10}  not graded here (path-dependent; CI grades it)\n", .{ name, actual, ceiling, "-" });
+            continue;
+        }
         checked += 1;
 
         // Signed, because a SHRINK is news this gate should also surface: it says to lower the ceiling
@@ -138,7 +158,10 @@ pub fn main(init: std.process.Init) !void {
         return error.SizeOverCeiling;
     }
 
-    try out.print("\n  OK — {d} checked, none missing, none over ceiling.\n\n", .{checked});
+    if (ci_only > 0)
+        try out.print("\n  OK — {d} checked, none missing, none over ceiling; {d} left to CI (not graded here).\n\n", .{ checked, ci_only })
+    else
+        try out.print("\n  OK — {d} checked, none missing, none over ceiling.\n\n", .{checked});
 }
 
 /// Size of `name` in the first of `dirs` that has it, or null if none does.

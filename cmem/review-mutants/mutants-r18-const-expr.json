@@ -1,0 +1,62 @@
+[
+  [
+    "ce-decode-errors-skipped",
+    "src/Module.zig",
+    "        const op = (try opcode.decodeInstr(a, r)).op;",
+    "        const op = (opcode.decodeInstr(a, r) catch {\n            _ = try r.readByte();\n            continue;\n        }).op;"
+  ],
+  [
+    "ce-open-frame-allowed",
+    "src/Module.zig",
+    "    if (opened) return refuseAfter(r, error.ControlFramesRemain);",
+    "    _ = &opened;"
+  ],
+  [
+    "sub-named-at-sub",
+    "src/opcode.zig",
+    "    unknown_sub = .{ .prefix = prefix, .sub = sub };\n    r.mark = prefix_at;",
+    "    unknown_sub = .{ .prefix = prefix, .sub = sub };\n    _ = prefix_at;\n    _ = r;"
+  ],
+  [
+    "simd-sub-words",
+    "src/opcode.zig",
+    "        return decodeSimd(r, sub) catch |e| if (e == error.UnsupportedOpcode) unknownSub(r, prefix_at, 0xfd, sub) else e;",
+    "        return decodeSimd(r, sub);"
+  ],
+  [
+    "i32-leb-at-start",
+    "src/Reader.zig",
+    "                self.mark = self.pos - 1;\n                return error.LebOverflowI32;",
+    "                return error.LebOverflowI32;"
+  ],
+  [
+    "i32-leb-as-u32",
+    "src/Reader.zig",
+    "                return error.LebOverflowI32;",
+    "                return error.LebOverflow;"
+  ],
+  [
+    "data-flags-not-noted",
+    "src/Module.zig",
+    "            else => return noteWith(d, .data_flags, 0, error.UnsupportedOpcode),",
+    "            else => return error.UnsupportedOpcode,"
+  ],
+  [
+    "refnull-heap-words",
+    "src/Module.zig",
+    "refOnlyContext(dg, bytes) or (dg.offset >= 1 and dg.offset - 1 < bytes.len and bytes[dg.offset - 1] == 0xd0)",
+    "refOnlyContext(dg, bytes)"
+  ],
+  [
+    "stack-switching-as-illegal",
+    "src/opcode.zig",
+    "    if (b0 >= 0xe0 and b0 <= 0xe6) return error.UnsupportedOpcode;\n",
+    ""
+  ],
+  [
+    "no-proposal-bytes-as-unsupported",
+    "src/opcode.zig",
+    "        (b0 >= 0xc5 and b0 <= 0xcf) or (b0 >= 0xd7 and b0 <= 0xfa)) return error.IllegalOpcode;",
+    "        (b0 >= 0xc5 and b0 <= 0xcf) or (b0 >= 0xd7 and b0 <= 0xfa)) return error.UnsupportedOpcode;"
+  ]
+]
