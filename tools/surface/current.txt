@@ -455,6 +455,7 @@ zig pub const path_rules = @import("path_rules.zig");
 zig pub const pin = @import("pin.zig");
 zig pub const sexpr = if (enable_wat) @import("sexpr.zig") else struct { … }
 zig pub const sign = @import("sign.zig");
+zig pub const stdio = @import("stdio.zig");
 zig pub const typematch = @import("typematch.zig");
 zig pub const types = @import("types.zig");
 zig pub const validate = @import("validate.zig").validate;
