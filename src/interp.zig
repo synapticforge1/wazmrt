@@ -4126,7 +4126,20 @@ const Frame = struct {
         // @memset — which is the point, a 4 GiB grow must not touch 4 GiB.
         const new_buf = growGuestMemory(old, nbytes) catch return self.growFail(m.is64);
         m.bytes = new_buf; // shared object → visible to importers
-        if (m.is64) try self.pushI64(@intCast(old_pages)) else try self.pushI32(@intCast(old_pages));
+        if (m.is64) try self.pushI64(pagesAsI64(old_pages)) else try self.pushI32(pagesAsI32(old_pages));
+    }
+
+    /// A page count as the i32 `memory.size` / `memory.grow` return: the SAME BITS, read as i32
+    /// (review 2026-12-02, found by the security re-review; present since before 5.0.1). A 32-bit memory
+    /// of 1-byte pages may hold up to 2^32 − 1 pages, so the count can pass 2^31; `@intCast` there was a
+    /// safety panic, or undefined behaviour with safety off. A 32-bit memory's count always fits u32.
+    fn pagesAsI32(pages: u64) i32 {
+        return @bitCast(@as(u32, @intCast(pages)));
+    }
+
+    /// The i64 form for memory64 (1-byte pages can pass 2^63 pages).
+    fn pagesAsI64(pages: u64) i64 {
+        return @bitCast(pages);
     }
 
     /// `memory.grow` failure: push -1 of the memory's index type.
@@ -4143,7 +4156,7 @@ const Frame = struct {
                 // In the memory's OWN page size: a 1-byte-page memory reports its byte count.
                 const pages = m.bytes.len / m.page_size;
                 // memory64: the page count is i64, not i32.
-                return if (m.is64) self.pushI64(@intCast(pages)) else self.pushI32(@intCast(pages));
+                return if (m.is64) self.pushI64(pagesAsI64(pages)) else self.pushI32(pagesAsI32(pages));
             },
             .memory_grow => return self.memoryGrow(instr.imm.mem_sized.index),
             else => {},
@@ -7186,4 +7199,12 @@ test "zH2: a CONFIGURED gc ceiling binds the const-expr path, not just the run p
         try inst.instantiateWithImports(std.testing.allocator, m, .{ .max_gc_objects = 3 });
         inst.deinit();
     }
+}
+
+
+test "review 2026-12-02: memory.size / memory.grow return a page count past 2^31 as its i32 bits, not a panic" {
+    try std.testing.expectEqual(@as(i32, 7), Frame.pagesAsI32(7));
+    try std.testing.expectEqual(@as(i32, std.math.minInt(i32)), Frame.pagesAsI32(1 << 31));
+    try std.testing.expectEqual(@as(i32, -2), Frame.pagesAsI32(0xffff_fffe)); // not -1: that is grow's failure
+    try std.testing.expectEqual(@as(i64, std.math.minInt(i64)), Frame.pagesAsI64(1 << 63));
 }

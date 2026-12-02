@@ -378,6 +378,10 @@ pub const DecodeError = error{
     UnsupportedVersion,
     /// A LEB128-encoded integer did not fit in its target type.
     LebOverflow,
+    /// The u64 form of `LebOverflow` (a 10th byte with more than one value bit), worded var_u64.
+    LebOverflow64,
+    /// A heap-type code that names no heap type, after `0x63` / `0x64` (it was `BadValType`).
+    BadHeapType,
     /// A section declared an identifier outside the defined range.
     InvalidSectionId,
     /// A non-custom section appeared twice, or out of the order §5.5.2 fixes.
@@ -480,6 +484,36 @@ pub const DecodeError = error{
     TooManyGlobals,
     TooManyTags,
     TooManyTables,
+    /// More than 100 memories, imported and defined together (contract v46, letter C62; review HARD-4):
+    /// 3,000,000 empty memories in 6 MB took 189 MB to validate on wazmrt.
+    TooManyMemories,
+    /// A subtype chain deeper than 63 (contract v46, letter C62; review HARD-3): validation cost is
+    /// depth × checks, 2.27 s for 20,000 × 40,000 in 456 KB on wazmrt (debug).
+    SubtypeTooDeep,
+    /// A sub type declaring more than one supertype (GC allows at most one). With the next two,
+    /// refused at DECODE after the rec group parses, in wasm-tools' order, words and offset (review
+    /// below-floor items, 2026-12-02; it was `BadType` at the count byte, or a validation error).
+    MultipleSupertypes,
+    /// More than 5 supertypes declared: wasm-tools refuses it while parsing, at the count.
+    TooManySupertypes,
+    /// A rec group of more than 1,000,000 types: refused at its count, as wasm-tools does.
+    RecGroupTooLarge,
+    /// A sub type that does not match its supertype, judged at DECODE with its rec group (it was a
+    /// validation `InvalidSubtype`; review below-floor items, 2026-12-02).
+    SubtypeMismatch,
+    /// A memory TYPE that is invalid (`MemoryType.fault`: min > max, a page size not 1 or 65536, past
+    /// its index space, `shared` without a max), refused at DECODE at the memory's entry in
+    /// wasm-tools' words — imported or defined, and before the v46 count. It was a validation
+    /// refusal named `InvalidLimits` / `InvalidPageSize` (review below-floor items, 2026-12-02).
+    InvalidMemoryType,
+    /// A table type whose limits are invalid (`TableType.fault`: min > max, a 32-bit table past
+    /// 0xffffffff entries), refused at DECODE at the table's entry in wasm-tools' words (was a
+    /// validation `InvalidLimits`, or an LEB refusal past u32; review 2026-12-02).
+    InvalidTableType,
+    /// A supertype index that is not a PRIOR type (forward, self or out of range).
+    SupertypeNotBefore,
+    /// A supertype that is final (`0x4f`, or a bare composite type).
+    FinalSupertype,
     TooManyElementSegments,
     TooManyDataSegments,
     TooManyParams,

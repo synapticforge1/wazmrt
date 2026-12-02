@@ -1,0 +1,138 @@
+[
+  [
+    "locals-unknown-not-at-group",
+    "src/Module.zig",
+    "if (e == error.IndexOutOfRange and heap_unknown != null) r.mark = group_at;",
+    "_ = group_at;"
+  ],
+  [
+    "pagesize-64-not-at-flag",
+    "src/Module.zig",
+    "        if (v >= 64) {\n            r.mark = flag_at;\n",
+    "        if (v >= 64) {\n            _ = flag_at;\n"
+  ],
+  [
+    "pagesize-64-not-a-parse-error",
+    "src/Module.zig",
+    "if (v >= 64) {",
+    "if (v >= 65) {"
+  ],
+  [
+    "pass1-multi-not-group-wide",
+    "src/Module.zig",
+    "for (start..end) |i| if (t.nsupers.items[i] > 1) return failAt(d, group_at, error.MultipleSupertypes);",
+    ""
+  ],
+  [
+    "pass2-unknown-before-notprior",
+    "src/Module.zig",
+    "        if (t.supers.items[i]) |s| if (s >= i) return failAt(d, group_at, error.SupertypeNotBefore);\n        if (huge_unknown_type)",
+    "        if (huge_unknown_type)"
+  ],
+  [
+    "pass2-no-unknown-past-group",
+    "src/Module.zig",
+    "if (firstRefAtOrPast(t.comp.items[i], end)) |n|",
+    "if (firstRefAtOrPast(t.comp.items[i], end + 1000)) |n|"
+  ],
+  [
+    "pass3-final-as-mismatch",
+    "src/Module.zig",
+    "|why| return failAt(d, group_at, if (why == .final)",
+    "|why| return failAt(d, group_at, if (false)"
+  ],
+  [
+    "no-lenient-type-refs",
+    "src/Module.zig",
+    "    lenient_type_refs = true;",
+    "    lenient_type_refs = false;"
+  ],
+  [
+    "code-overrun-always-body",
+    "src/Module.zig",
+    "r.mark = if (entry_size - r.remaining() <= file_after) size_at else r.pos;",
+    "r.mark = r.pos; _ = size_at;"
+  ],
+  [
+    "code-overrun-always-size",
+    "src/Module.zig",
+    "r.mark = if (entry_size - r.remaining() <= file_after) size_at else r.pos;",
+    "r.mark = size_at;"
+  ],
+  [
+    "code-count-cut-not-at-count",
+    "src/Module.zig",
+    "if (e == error.UnexpectedEof and file_after > 0) r.mark = count_at;",
+    "_ = count_at;"
+  ],
+  [
+    "exports-refused-at-count",
+    "src/Module.zig",
+    "    const list = try d.a.alloc(Export, r.vecCap(count));",
+    "    if (count > r.remaining()) return error.UnexpectedEof;\n    const list = try d.a.alloc(Export, r.vecCap(count));"
+  ],
+  [
+    "leb64-not-at-10th",
+    "src/Reader.zig",
+    "                self.mark = self.pos - 1;\n                return error.LebOverflow64;",
+    "                return error.LebOverflow64;"
+  ],
+  [
+    "badheap-as-badval",
+    "src/Module.zig",
+    "        else => return error.BadHeapType,",
+    "        else => return error.BadValType,"
+  ],
+  [
+    "exact-words",
+    "src/Module.zig",
+    "if (at == 0x62) break :blk \"unexpected exact type\";",
+    ""
+  ],
+  [
+    "heap-unknown-no-number",
+    "src/Module.zig",
+    "heap_unknown = ti; // its number",
+    "// its number"
+  ],
+  [
+    "validate-undefined-type-words",
+    "src/validate.zig",
+    "error.UndefinedType => \"unknown type: type index out of bounds\",",
+    "error.UndefinedType => null,"
+  ],
+  [
+    "validate-unknown-type-number",
+    "src/validate.zig",
+    "error.IndexOutOfRange => if (self.unknown_type) |n|",
+    "error.IndexOutOfRange => if (@as(?u32, null)) |n|"
+  ],
+  [
+    "prescan-no-mutability",
+    "src/Module.zig",
+    "if (try r.readByte() > 0x01) return refuseAfter(r, error.MalformedFlag);",
+    "_ = try r.readByte();"
+  ],
+  [
+    "supertypes-count-both",
+    "src/Module.zig",
+    "if (ns > decode_limits.supertypes) return error.TooManySupertypes;",
+    "_ = &ns;",
+    "if (nsupers > decode_limits.supertypes) return error.TooManySupertypes;",
+    "_ = &nsupers;"
+  ],
+  [
+    "recgroup-count-both",
+    "src/Module.zig",
+    "if (members > decode_limits.types) return error.RecGroupTooLarge;",
+    "_ = &members;",
+    "if (k > decode_limits.types) return error.RecGroupTooLarge;",
+    "_ = &k;"
+  ],
+  [
+    "code-trailing-after-bodies",
+    "src/Module.zig",
+    "    if (!r.atEnd() or overrun) {\n        r.mark = r.pos; // the first byte past the last entry",
+    "    if (overrun and false) {\n        r.mark = r.pos; // the first byte past the last entry"
+  ]
+]

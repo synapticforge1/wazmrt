@@ -29,6 +29,7 @@
   "mutants-r14-c-github.json": { "file": "tools/release/github.ts", "tests": "tools/release/github.test.ts", "commit": "current" },
   "mutants-r14-c-push.json": { "file": "tools/release/push.ts", "tests": "tools/release/scripts.test.ts", "commit": "current" },
   "mutants-r14-c-spawn.json": { "file": "tools/release/spawn.ts", "tests": "tools/release/spawn.test.ts", "commit": "current" },
+  "mutants-r15-round6-items.json": { "file": "src/Module.zig, src/Reader.zig, src/validate.zig (named per mutant)", "tests": "zig build test — run with: bun cmem/probes/zig-mutants.ts . cmem/review-mutants/mutants-r15-round6-items.json", "commit": "current" },
   "mutants-r2a.json": { "file": "tools/release/github.ts", "tests": "tools/release/github.test.ts", "commit": "current" },
   "mutants-r2b.json": { "file": "tools/release/push.ts", "tests": "tools/release/scripts.test.ts", "commit": "44912ab" },
   "mutants-r2c.json": { "file": ".github/workflows/release.yml", "tests": "tools/release/workflow.test.ts", "commit": "current" },

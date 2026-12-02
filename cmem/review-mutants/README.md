@@ -31,6 +31,7 @@ Which round each file belongs to (the file names drifted from the round numbers)
 | `mutants-r12-*.json` | round 10 |
 | `mutants-r13-*.json` | round 11 |
 | `mutants-r14-c.json`, `mutants-r14-c-*.json` | round 12, class C (the runner's own verdicts; the tests class C added) |
+| `mutants-r15-round6-items.json` | the 2026-12-01 review's round-6 hardening items (`review-issues.md` § PAUSED): ZIG code, run by `cmem/probes/zig-mutants.ts`, not `tools/mutants.ts`; a mutant may make several edits (twin guards removed together) |
 
 ⚠️ **Until round 12, the runner counted ANY failing exit as "caught"** — a mutant that only broke a
 module's syntax would have read as caught. Every result line also printed bun's failing-test

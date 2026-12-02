@@ -170,6 +170,22 @@ pub const FailureSite = struct {
     body_decode: bool = false,
     /// A control instruction outside its block (C50 stage C): its opcode byte, for its words.
     control_op: ?u8 = null,
+    /// A heap type naming a type that does not exist (`IndexOutOfRange` from `Module.refHead`): the index.
+    unknown_type: ?u32 = null,
+
+    /// wasmtime's words for this failure, where wazmrt knows them: a body that did not decode, a
+    /// control instruction outside its block, or an unknown type (review 2026-12-02: `UndefinedType`
+    /// and `IndexOutOfRange` were printed as their error names). Null: the caller prints the name.
+    pub fn words(self: FailureSite, e: anyerror, buf: []u8) ?[]const u8 {
+        if (self.decodeWords(e, buf)) |w| return w;
+        if (self.controlWords(e)) |w| return w;
+        return switch (e) {
+            // A type index past the module's types (wasm-tools names no number for these).
+            error.UndefinedType => "unknown type: type index out of bounds",
+            error.IndexOutOfRange => if (self.unknown_type) |n| std.fmt.bufPrint(buf, "unknown type {d}: type index out of bounds", .{n}) catch null else null,
+            else => null,
+        };
+    }
 
     /// wasmtime's words for `else` / `catch` / `catch_all` / `delegate` outside their block — a
     /// VALIDATION failure, as wasm-tools 1.263 reports it ("func N failed to validate"); null otherwise.
@@ -206,7 +222,12 @@ pub const FailureSite = struct {
                 "invalid var_u32: integer representation too long"
             else
                 "invalid var_u32: integer too large",
+            error.LebOverflow64 => if ((b orelse return null) & 0x80 != 0)
+                "invalid var_u64: integer representation too long"
+            else
+                "invalid var_u64: integer too large",
             error.BadValType => "invalid value type",
+            error.BadHeapType => "invalid heap type",
             else => null,
         };
     }
@@ -374,40 +395,17 @@ pub fn validateWith(gpa: std.mem.Allocator, module: *const Module, era: features
     // at run time (instantiation clamps and the `--max-memory` budget refuses),
     // but the validator is a C-ABI entry point and should say so itself.
     for (module.memories) |mt| {
-        // Page size (custom-page-sizes §3.2.5): exactly 1 or 65536, i.e. log2 of 0 or 16.
-        // ⚠️ **NOT "any power of two"** — the encoding is already a log2, so every value looks
-        // like a power of two by construction; `(pagesize 2)`…`(pagesize 32768)` are all invalid
-        // and a power-of-two test would accept all fourteen. Checked before the ceiling below,
-        // which divides by this value.
-        if (mt.limits.page_size_log2 != 0 and mt.limits.page_size_log2 != 16) return error.InvalidPageSize;
-        // Page-count ceiling: the memory's BYTE size must fit its index space, so the ceiling is
-        // 2^32 / page_size for a 32-bit memory and 2^48 pages' worth for a 64-bit one.
-        // ⚠️ **This used to be the constant 0x1_0000 (= 2^32 / 65536) with the division already
-        // done.** With a 1-byte page a 32-bit memory may legitimately declare 2^32 pages, so
-        // leaving it constant would have rejected the proposal's own valid modules — the
-        // "hardcoded 65536" class, in the one place it is spelled as its quotient instead.
-        const addr_bits: u16 = if (mt.limits.is64) 64 else 32;
-        const shift: u16 = addr_bits - mt.limits.page_size_log2; // 64, 48, 32 or 16
-        // ⚠️ A 64-bit memory with 1-byte pages wants a ceiling of 2^64, which does NOT fit in
-        // u64 — the shift would be UB and the comparison meaningless. Saturate instead: every
-        // u64 page count is legal there, which is exactly what "2^64 bytes of address space"
-        // means. (P4's overflow concern, met at the point it actually arises.)
-        const ceiling: u64 = if (shift >= 64) std.math.maxInt(u64) else @as(u64, 1) << @intCast(shift);
-        if (mt.limits.min > ceiling) return error.InvalidLimits;
-        if (mt.limits.max) |mx| {
-            if (mx > ceiling or mt.limits.min > mx) return error.InvalidLimits;
-        } else if (mt.limits.shared) return error.InvalidLimits;
+        // ONE definition of a valid memory type, shared with decode (`MemoryType.fault`, in
+        // wasm-tools' order): min ≤ max; a page size of 1 or 65536 — NOT any power of two, the
+        // encoding being a log2 already; a size inside the index space (2^addr / page, never above
+        // 2^addr − 1, saturating where 2^64 does not fit; it was once the constant 0x1_0000, which
+        // refused the 1-byte-page modules the proposal allows); and `shared` only with a maximum.
+        if (mt.fault()) |f| return if (f == .page_size) error.InvalidPageSize else error.InvalidLimits;
     }
     for (module.tables) |tt| {
         // Entry-count ceiling: 2^32-1 for a 32-bit table, 2^64-1 for a 64-bit one
         // (table64) — which every u64 satisfies, so only the 32-bit case bounds.
-        if (!tt.limits.is64) {
-            if (tt.limits.min > 0xffff_ffff) return error.InvalidLimits;
-            if (tt.limits.max) |mx| if (mx > 0xffff_ffff) return error.InvalidLimits;
-        }
-        if (tt.limits.max) |mx| {
-            if (tt.limits.min > mx) return error.InvalidLimits;
-        }
+        if (tt.fault() != null) return error.InvalidLimits; // ONE definition, shared with decode
         // §3.2.4 + function-references: a table's element type must be
         // DEFAULTABLE, unless the table supplies an explicit initializer
         // (§5.5.6's `0x40` form). A non-nullable reference has no default value,
@@ -466,7 +464,9 @@ pub fn validateWith(gpa: std.mem.Allocator, module: *const Module, era: features
     for (module.functions, module.code, 0..) |type_index, code, n| {
         const ft = module.funcSig(type_index) orelse return error.UndefinedType;
         body_decode_at = null;
+        Module.refhead_unknown = null;
         validateFunction(arena.allocator(), module, ft, code, null, &refs, era) catch |e| {
+            if (e == error.IndexOutOfRange) site.unknown_type = Module.refhead_unknown;
             // Locate the failure for the diagnostic. `validateFunction` leaves `site.pc_hint` at the
             // instruction it stopped on; mapping that to a byte offset costs a re-decode of this one
             // body, which is fine because it happens **only on failure** — the same cold-path trick
@@ -2193,11 +2193,34 @@ fn isStructType(module: *const Module, i: u32) bool {
     return i < module.comp_types.len and module.comp_types[i] == .@"struct";
 }
 
-fn declaredSubtypeOk(module: *const Module, sub_i: u32, sup_i: u32) bool {
-    if (sup_i >= module.comp_types.len or sub_i >= module.comp_types.len) return false;
+pub fn declaredSubtypeOk(module: *const Module, sub_i: u32, sup_i: u32) bool {
+    return subtypeFault(module, sub_i, sup_i) == null;
+}
+
+/// Why a declared sub type does not hold, in wasm-tools' order (measured, 1.263 `-f all`): a FINAL
+/// supertype, then the composite types' STRUCTURE, then the custom-descriptors rules in
+/// descriptor rules' order — each named by wasm-tools in its own words, so decode reports which
+/// (review below-floor items, 2026-12-02). One definition: `declaredSubtypeOk` is "no fault".
+pub const SubtypeFault = enum { final, structure, descriptor_missing, descriptor_not_sub, describes_extra, describes_missing, describes_not_sub };
+
+pub fn subtypeFault(module: *const Module, sub_i: u32, sup_i: u32) ?SubtypeFault {
+    if (sup_i >= module.comp_types.len or sub_i >= module.comp_types.len) return .structure;
     // A final type is closed: nothing may name it as a supertype.
-    if (module.isFinal(sup_i)) return false;
-    if (!descriptorsMatch(module, sub_i, sup_i)) return false;
+    if (module.isFinal(sup_i)) return .final;
+    if (!structureMatches(module, sub_i, sup_i)) return .structure;
+    if (module.descriptorOf(sup_i)) |ds| {
+        const db = module.descriptorOf(sub_i) orelse return .descriptor_missing;
+        if (!module.isSubtype(db, ds)) return .descriptor_not_sub;
+    }
+    const ss = module.describesOf(sup_i);
+    const sb = module.describesOf(sub_i);
+    if (ss == null and sb != null) return .describes_extra;
+    if (ss != null and sb == null) return .describes_missing;
+    if (ss) |s| if (!module.isSubtype(sb.?, s)) return .describes_not_sub;
+    return null;
+}
+
+fn structureMatches(module: *const Module, sub_i: u32, sup_i: u32) bool {
     const sub = module.comp_types[sub_i];
     const sup = module.comp_types[sup_i];
     return switch (sup) {
@@ -2232,36 +2255,26 @@ fn declaredSubtypeOk(module: *const Module, sub_i: u32, sup_i: u32) bool {
     };
 }
 
-/// custom-descriptors: the descriptor half of §3.3.9's sub-type check.
-///
-/// Two rules, and they are NOT symmetric — the asymmetry is the whole point:
-///
-///   • **descriptor** is one-directional. A supertype WITH a descriptor forces
-///     every subtype to have one too, and the subtype's must be a subtype of
-///     it — otherwise a value reached through the supertype would hand back a
-///     description of the wrong shape. A supertype WITHOUT a descriptor imposes
-///     nothing, so a subtype is free to add one.
-///   • **describes** is biconditional. A descriptor's position in the hierarchy
-///     has to track its describee's in both directions, so a subtype and its
-///     supertype either both describe something or neither does — and when they
-///     do, the subtype must describe a subtype of what the supertype describes.
-///
-/// 🔒 Both arms are load-bearing for `ref.cast`: getting either backwards lets a
-/// cast to a descriptor type succeed on a value whose description is a sibling
-/// rather than a subtype, which is the same type confusion as D1's exactness
-/// hole. `descriptors.wast` asserts each direction separately, including the
-/// two cases where a VALID link on one side masks an invalid one on the other.
-fn descriptorsMatch(module: *const Module, sub_i: u32, sup_i: u32) bool {
-    if (module.descriptorOf(sup_i)) |ds| {
-        const db = module.descriptorOf(sub_i) orelse return false;
-        if (!module.isSubtype(db, ds)) return false;
-    }
-    const ss = module.describesOf(sup_i);
-    const sb = module.describesOf(sub_i);
-    if ((ss == null) != (sb == null)) return false;
-    if (ss) |s| if (!module.isSubtype(sb.?, s)) return false;
-    return true;
-}
+// custom-descriptors: the descriptor half of §3.3.9's sub-type check, now the last arms of
+// `subtypeFault` (review 2026-12-02; it was `descriptorsMatch`).
+//
+// Two rules, and they are NOT symmetric — the asymmetry is the whole point:
+//
+//   • **descriptor** is one-directional. A supertype WITH a descriptor forces
+//     every subtype to have one too, and the subtype's must be a subtype of
+//     it — otherwise a value reached through the supertype would hand back a
+//     description of the wrong shape. A supertype WITHOUT a descriptor imposes
+//     nothing, so a subtype is free to add one.
+//   • **describes** is biconditional. A descriptor's position in the hierarchy
+//     has to track its describee's in both directions, so a subtype and its
+//     supertype either both describe something or neither does — and when they
+//     do, the subtype must describe a subtype of what the supertype describes.
+//
+// 🔒 Both arms are load-bearing for `ref.cast`: getting either backwards lets a
+// cast to a descriptor type succeed on a value whose description is a sibling
+// rather than a subtype, which is the same type confusion as D1's exactness
+// hole. `descriptors.wast` asserts each direction separately, including the
+// two cases where a VALID link on one side masks an invalid one on the other.
 
 /// §3.3.8 field matching. A MUTABLE field is INVARIANT — it is both read and
 /// written through the supertype, so widening it either way is unsound. An
@@ -2958,6 +2971,32 @@ test "C50 stage B: a body that does not decode names its byte, in wasmtime's wor
     try std.testing.expectEqual(@as(?u32, 23), s.offset);
     var buf: [64]u8 = undefined;
     try std.testing.expectEqualStrings("illegal opcode: 0xff", s.decodeWords(error.IllegalOpcode, &buf).?);
+}
+
+// Review 2026-12-02: an unknown type inside a body is worded as wasm-tools 1.263 words it (it was the
+// bare error name), at the offset it names. Each expectation was read from wasm-tools on these bytes.
+test "review 2026-12-02: an unknown type in a body, in wasm-tools' words" {
+    const head = types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++
+        [_]u8{ 0x01, 0x04, 0x01, 0x60, 0x00, 0x00 } ++ [_]u8{ 0x03, 0x02, 0x01, 0x00 };
+    const Case = struct { []const u8, anyerror, u32, []const u8 };
+    const cases = [_]Case{
+        // `call_indirect 9` (a table is present): no number in the words (31).
+        .{ &(head ++ [_]u8{ 0x04, 0x04, 0x01, 0x70, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07, 0x00, 0x41, 0x00, 0x11, 0x09, 0x00, 0x0b }), error.UndefinedType, 31, "unknown type: type index out of bounds" },
+        // A block type of 9: also no number (23).
+        .{ &(head ++ [_]u8{ 0x0a, 0x07, 0x01, 0x05, 0x00, 0x02, 0x09, 0x0b, 0x0b }), error.UndefinedType, 23, "unknown type: type index out of bounds" },
+        // `ref.null 9` and `select (result (ref null 9))`: a heap type, with its number (23, 29).
+        .{ &(head ++ [_]u8{ 0x0a, 0x07, 0x01, 0x05, 0x00, 0xd0, 0x09, 0x1a, 0x0b }), error.IndexOutOfRange, 23, "unknown type 9: type index out of bounds" },
+        .{ &(head ++ [_]u8{ 0x0a, 0x0f, 0x01, 0x0d, 0x00, 0x41, 0x00, 0x41, 0x00, 0x41, 0x00, 0x1c, 0x01, 0x63, 0x09, 0x1a, 0x0b }), error.IndexOutOfRange, 29, "unknown type 9: type index out of bounds" },
+    };
+    for (cases) |c| {
+        var m = try Module.decode(std.testing.allocator, c[0]);
+        defer m.deinit();
+        try std.testing.expectError(c[1], validate(std.testing.allocator, &m));
+        const s = lastFailureSite();
+        try std.testing.expectEqual(@as(?u32, c[2]), s.offset);
+        var buf: [64]u8 = undefined;
+        try std.testing.expectEqualStrings(c[3], s.words(c[1], &buf).?);
+    }
 }
 
 // C50 stage C: the missing code section is refused at the module's END, as wasm-tools 1.263 names it.

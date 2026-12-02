@@ -1893,6 +1893,19 @@ rows by hand — the harness reads the tools' text, and a pattern is code that c
 end" offset rule, written from one example, LOWERED agreement (65% → 59%) and was taken out. —
 2026-12-01, `cmem/probes/c50-words.ts`, `open-work.md` § C50
 
+### 🎓 A surviving mutant is not yet a gap: look for its TWIN guard, and for a shape where its ORDER shows
+
+**Rule: before calling a survivor an untested guard, ask (a) whether another guard refuses the same input
+(remove BOTH in one mutant), and (b) whether the guard decides only WHICH refusal comes first — then the
+test needs an input with a second, later fault for it to beat.** 2026-12-02, the H37 review's round-6
+items (`review-mutants/mutants-r15-round6-items.json`): 5 of 24 survived the first run. Two were twins
+(the type pre-scan and the main pass both count supertypes and rec-group members), caught removed together;
+the pre-scan's mutability check and the code section's frame-first pass were caught only after a shape gave
+each a later fault to lose to (a six-supertype type in the same group; a body refused at DECODE, not at
+validation). One was a mutant that did not compile — an ERROR, never "caught". Also: **stopping a mutant
+runner mid-run skips its put-back** — one mutant stayed in the tree until its text was searched for; copy the
+files first and compare after.
+
 ### 🎓 A scripted text edit is code: JS `String.replace` reads `$'` and `$&` in the REPLACEMENT
 
 An edit script used `s.replace(old, neu)` where `neu` held Zig source with `'$'`; JavaScript read `$'`

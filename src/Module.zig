@@ -15,6 +15,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const Reader = @import("Reader.zig");
 const opcode = @import("opcode.zig");
+const validate = @import("validate.zig");
 
 const Module = @This();
 
@@ -117,8 +118,55 @@ pub const Limits = struct {
 /// Null for the plain form and for every imported table. A table whose element
 /// type is NON-NULLABLE has no null to start from, so this is the only way to
 /// declare one.
-pub const TableType = struct { element: types.ValType, limits: Limits, init_expr: ?[]const u8 = null };
-pub const MemoryType = struct { limits: Limits };
+pub const TableType = struct {
+    element: types.ValType,
+    limits: Limits,
+    init_expr: ?[]const u8 = null,
+
+    /// What makes this table type's LIMITS invalid, in wasm-tools' order: min above max, then a
+    /// 32-bit table past 0xffffffff entries. ONE definition, used by validation and at decode (review
+    /// 2026-12-02: the sibling of `MemoryType.fault`, found by the round-6 basic re-reviewer).
+    pub const Fault = enum { min_over_max, too_large };
+
+    pub fn fault(tt: TableType) ?Fault {
+        const l = tt.limits;
+        if (l.max) |mx| if (l.min > mx) return .min_over_max;
+        if (!l.is64 and (l.min > 0xffff_ffff or (if (l.max) |mx| mx > 0xffff_ffff else false))) return .too_large;
+        return null;
+    }
+};
+pub const MemoryType = struct {
+    limits: Limits,
+
+    /// What makes this memory type invalid, if anything, in the order wasm-tools judges it
+    /// (measured, wasm-tools 1.263 `-f all`): min above max, then a page size that is neither 1 nor
+    /// 65536, then a size past the index space, then `shared` without a maximum. ONE definition,
+    /// used by validation (all memories) and at decode for the 101st imported memory, where the
+    /// type's fault comes before the count's (contract v46; review below-floor items, 2026-12-02).
+    pub const Fault = enum { min_over_max, page_size, too_large, shared_without_max };
+
+    pub fn fault(mt: MemoryType) ?Fault {
+        const l = mt.limits;
+        if (l.max) |mx| if (l.min > mx) return .min_over_max;
+        // custom-page-sizes: log2 of the page size is 0 or 16 — NOT any power of two (the encoding
+        // is already a log2, so every value would pass that test).
+        if (l.page_size_log2 != 0 and l.page_size_log2 != 16) return .page_size;
+        if (l.min > mt.maxPages() or (if (l.max) |mx| mx > mt.maxPages() else false)) return .too_large;
+        if (l.shared and l.max == null) return .shared_without_max;
+        return null;
+    }
+
+    /// The most pages the memory's index space can address: 2^addr_bits / page size, and never
+    /// above 2^addr_bits − 1 — wasm-tools' numbers (0x10000 65536-byte pages for a 32-bit memory,
+    /// 0xffffffff 1-byte pages, 0x1000000000000 for memory64), saturating where 2^64 does not fit.
+    pub fn maxPages(mt: MemoryType) u64 {
+        const addr_bits: u16 = if (mt.limits.is64) 64 else 32;
+        const shift: u16 = addr_bits - mt.limits.page_size_log2;
+        const by_pages: u64 = if (shift >= 64) std.math.maxInt(u64) else @as(u64, 1) << @intCast(shift);
+        const by_addr: u64 = if (addr_bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(addr_bits)) - 1;
+        return @min(by_pages, by_addr);
+    }
+};
 pub const GlobalType = struct { content: types.ValType, mutable: bool };
 
 /// The resolved type of an import or export.
@@ -322,8 +370,8 @@ pub const Error = types.DecodeError || std.mem.Allocator.Error;
 /// (letter C50 item 2; contract v44). wasmrt 3.0.0's numbers, which are wasmtime's; a count EQUAL
 /// to its limit is accepted. Each was measured in wazmrt first (`cmem/probes/c50-limits.ts`):
 /// without them, memory grew 5–83 times the module's size. Functions, tables, globals and tags
-/// count their WHOLE index space, imports included. Not enforced, as on wasmrt: names, memory
-/// count, subtype depth, supertype count, typed-select and `br_table` counts.
+/// count their WHOLE index space, imports included. Contract v46 (letter C62) adds 100 memories and
+/// subtype depth 63. Not enforced, as on wasmrt: names, supertype count, typed-select and `br_table` counts.
 /// Add one import's or export's share to the running effective type size, refused at the ENTRY that
 /// takes it to `decode_limits.effective_type_size` or more — where wasmtime names it (review BASIC-2;
 /// measured: the 1,000th of 1,000 imports, the 500th export after 500 imports).
@@ -348,6 +396,12 @@ pub const decode_limits = struct {
     pub const globals: usize = 1_000_000;
     pub const tags: usize = 1_000_000;
     pub const tables: usize = 100_000;
+    /// Contract v46 (letter C62, agreed by wasmrt 2026-12-01): memories, imports included, and the
+    /// depth of a subtype chain (a type with no supertype has depth 0).
+    pub const memories: usize = 100;
+    pub const subtype_depth: usize = 63;
+    /// wasm-tools parses at most this many supertypes per sub type (measured: 5 parse, 6 do not).
+    pub const supertypes: usize = 5;
     pub const element_segments: usize = 100_000;
     pub const data_segments: usize = 100_000;
     pub const params: usize = 1_000;
@@ -421,7 +475,14 @@ pub const Diagnostic = struct {
 };
 
 /// What a refusal's message names when the bytes at its offset cannot say (`Diagnostic.what`).
-pub const What = enum { none, section_id, type_index, not_func_type, export_func, export_table, export_memory, export_global, export_tag };
+pub const What = enum { none, section_id, type_index, not_func_type, export_func, export_table, export_memory, export_global, export_tag, subtype_depth, memory_fault, table_fault, subtype_fault };
+
+/// A table's element type (the table section, or a table import: kind 0x01 just before) or an
+/// element segment's type: where ONLY a reference type may stand.
+fn refOnlyContext(dg: Diagnostic, bytes: []const u8) bool {
+    return dg.section == .table or dg.section == .element or
+        (dg.section == .import and dg.offset >= 1 and dg.offset - 1 < bytes.len and bytes[dg.offset - 1] == 0x01);
+}
 
 fn refusalWords(dg: Diagnostic, err: anyerror, bytes: []const u8, buf: []u8) ![]const u8 {
     const at: ?u8 = if (dg.offset < bytes.len) bytes[dg.offset] else null;
@@ -444,19 +505,28 @@ fn refusalWords(dg: Diagnostic, err: anyerror, bytes: []const u8, buf: []u8) ![]
         error.SectionSizeMismatch => if (dg.section) |s| switch (s) {
             .start => "unexpected content in the start section",
             .data_count => "unexpected content in the data count section",
+            // The code section's own words for it (measured).
+            .code => "trailing bytes at end of section",
             else => "section size mismatch: unexpected data at the end of the section",
         } else "section size mismatch: unexpected data at the end of the section",
         error.LebOverflow => if (at != null and at.? & 0x80 != 0)
             "invalid var_u32: integer representation too long"
         else
             "invalid var_u32: integer too large",
+        error.LebOverflow64 => if (at != null and at.? & 0x80 != 0)
+            "invalid var_u64: integer representation too long"
+        else
+            "invalid var_u64: integer too large",
         // "malformed reference type" where ONLY a reference type may stand — a table's element type
         // (the table section, or a table import: kind 0x01 just before) and an element segment's type.
-        error.BadValType => if (at == 0x63 or at == 0x64 or dg.section == .table or dg.section == .element or
-            (dg.section == .import and dg.offset >= 1 and dg.offset - 1 < bytes.len and bytes[dg.offset - 1] == 0x01))
-            "malformed reference type"
-        else
-            "invalid value type",
+        error.BadValType => blk: {
+            // `0x62` (exact) standing where a value type is expected: wasm-tools' own words for it.
+            if (at == 0x62) break :blk "unexpected exact type";
+            break :blk if (at == 0x63 or at == 0x64 or refOnlyContext(dg, bytes)) "malformed reference type" else "invalid value type";
+        },
+        // A heap-type code that names no heap type (after `0x63` / `0x64`): "invalid heap type" where
+        // only a reference type may stand, as wasm-tools words it, else "invalid value type" (measured).
+        error.BadHeapType => if (refOnlyContext(dg, bytes)) "invalid heap type" else "invalid value type",
         error.BadType => if (dg.what == .not_func_type)
             try p(buf, "type index {d} is not a function type", .{dg.value})
         else
@@ -486,6 +556,37 @@ fn refusalWords(dg: Diagnostic, err: anyerror, bytes: []const u8, buf: []u8) ![]
         error.TooManyGlobals => "globals count exceeds limit of 1000000",
         error.TooManyTags => "tags count exceeds limit of 1000000",
         error.TooManyTables => "tables count exceeds limit of 100000",
+        error.TooManyMemories => "memories count exceeds limit of 100",
+        error.SubtypeTooDeep => try p(buf, "sub type hierarchy too deep: found depth {d}, cannot exceed depth {d}", .{ dg.value, decode_limits.subtype_depth }),
+        error.MultipleSupertypes => "multiple supertypes",
+        error.InvalidPageSize => "invalid custom page size",
+        error.TooManySupertypes => "supertype idxs size is out of bounds",
+        error.RecGroupTooLarge => "rec group types size is out of bounds",
+        error.SubtypeMismatch => if (dg.what != .subtype_fault) "sub type must match super type" else switch (@as(validate.SubtypeFault, @enumFromInt(dg.value))) {
+            .final, .structure => "sub type must match super type",
+            .descriptor_missing => "supertype of type without descriptor cannot have descriptor",
+            .descriptor_not_sub => "supertype of described type must be described by supertype of descriptor",
+            .describes_extra => "supertype of descriptor must be a descriptor",
+            .describes_missing => "supertype of non-descriptor type cannot be a descriptor",
+            .describes_not_sub => "supertype of descriptor does not match",
+        },
+        error.InvalidTableType => switch (@as(TableType.Fault, @enumFromInt(dg.value))) {
+            .min_over_max => "size minimum must not be greater than maximum",
+            .too_large => "table size must be at most 0xffffffff entries",
+        },
+        // The note packs the fault (low byte), log2 of the page size (next byte) and memory64 (bit 16).
+        error.InvalidMemoryType => blk: {
+            const v = dg.value;
+            const mt: MemoryType = .{ .limits = .{ .min = 0, .max = null, .page_size_log2 = @intCast((v >> 8) & 0xff), .is64 = (v >> 16) & 1 == 1 } };
+            break :blk switch (@as(MemoryType.Fault, @enumFromInt(v & 0xff))) {
+                .min_over_max => "size minimum must not be greater than maximum",
+                .page_size => "invalid custom page size",
+                .too_large => try p(buf, "memory size must be at most 0x{x} {d}-byte pages", .{ mt.maxPages(), @as(u64, 1) << @intCast(mt.limits.page_size_log2) }),
+                .shared_without_max => "shared memory must have maximum size",
+            };
+        },
+        error.SupertypeNotBefore => "supertypes must be defined before subtypes",
+        error.FinalSupertype => "sub type cannot have a final super type",
         error.TooManyElementSegments => "element segments count exceeds limit of 100000",
         error.TooManyDataSegments => if (dg.section == .data_count)
             "data count section specifies too many data segments"
@@ -547,9 +648,15 @@ pub fn decodeDiag(gpa: std.mem.Allocator, bytes: []const u8, diag: ?*Diagnostic)
     var r = Reader.init(bytes);
     var err_at: ?usize = null;
     var note: Diagnostic = .{};
+    heap_unknown = null;
     return decodeInner(gpa, &r, &err_at, &note) catch |e| {
         if (diag) |dg| {
             dg.* = note;
+            // A heap type's unknown index carries its number into the words (see `readValType`).
+            if (e == error.IndexOutOfRange and note.what == .none) if (heap_unknown) |n| {
+                dg.what = .type_index;
+                dg.value = n;
+            };
             dg.offset = err_at orelse r.errOffset();
         }
         return e;
@@ -600,7 +707,12 @@ fn decodeInner(gpa: std.mem.Allocator, r: *Reader, err_at: *?usize, note: *Diagn
         note.section = id;
         const size = size_ahead;
         const offset = r.pos;
-        const payload = try r.readBytes(size);
+        // wasm-tools STREAMS the code section: when its declared size runs past the module's end, it
+        // still reads the entries that are there, and only an entry that runs off the end is an
+        // end-of-file; entries that all fit leave "trailing bytes" (measured; review 2026-12-02).
+        // Every other section's overrun is refused here, as there.
+        const code_overrun = id == .code and size > r.remaining();
+        const payload = try r.readBytes(if (code_overrun) r.remaining() else size);
         try sections.append(a, .{ .id = id, .offset = offset, .size = size });
 
         // §5.5.2 fixes the section order and allows each non-custom section AT
@@ -646,7 +758,7 @@ fn decodeInner(gpa: std.mem.Allocator, r: *Reader, err_at: *?usize, note: *Diagn
             .global => try decodeGlobalSection(&d, &sub),
             .@"export" => exports = try decodeExportSection(&d, &sub),
             .element => elements = try decodeElementSection(&d, &sub),
-            .code => code = try decodeCodeSection(&d, &sub, offset),
+            .code => code = try decodeCodeSection(&d, &sub, offset, r.remaining(), code_overrun),
             .data => data = try decodeDataSection(&d, &sub),
             .data_count => {
                 data_count = try sub.readVarU32();
@@ -664,7 +776,7 @@ fn decodeInner(gpa: std.mem.Allocator, r: *Reader, err_at: *?usize, note: *Diagn
         // module in `binary.wast` (a vec declaring 1 entry followed by 2, a data
         // segment declaring 5 bytes followed by 6). A custom section is exempt:
         // everything after its name is opaque by definition.
-        if (id != .custom and !sub.atEnd()) {
+        if (id != .custom and (!sub.atEnd() or code_overrun)) {
             err_at.* = sub.offset(); // C50 stage B: the first unexpected byte, as wasm-tools names it
             return error.SectionSizeMismatch;
         }
@@ -938,7 +1050,10 @@ pub fn refHead(self: *const Module, ht: opcode.HeapType) Error!types.ValType.Ref
         .none => .none,
         .exn => .exn,
         .concrete => |ti| blk: {
-            if (ti >= self.comp_types.len) return error.IndexOutOfRange;
+            if (ti >= self.comp_types.len) {
+                refhead_unknown = ti; // for the failure's words (validate's `FailureSite`)
+                return error.IndexOutOfRange;
+            }
             break :blk switch (self.comp_types[ti].kind()) {
                 .func => .func,
                 .@"struct" => .@"struct",
@@ -947,6 +1062,10 @@ pub fn refHead(self: *const Module, ht: opcode.HeapType) Error!types.ValType.Ref
         },
     };
 }
+
+/// The type index `refHead` last refused as unknown, read on a validation failure's cold path to word
+/// it as wasm-tools does ("unknown type N: type index out of bounds"; review 2026-12-02). Per thread.
+pub threadlocal var refhead_unknown: ?u32 = null;
 
 /// Is type index `i` FINAL (closed to extension)? Out of range reads as final —
 /// the conservative answer, since an unknown type must not become extensible.
@@ -1025,6 +1144,7 @@ pub fn isSubtype(self: *const Module, a: u32, b: u32) bool {
 /// the pre-scanned `kinds`. Non-null synthetic tags (0x58–0x68) round-trip our
 /// own assembler output.
 fn readValType(r: *Reader, kinds: []const CompKind) Error!types.ValType {
+    const start = r.pos;
     const b = try r.readByte();
     return switch (b) {
         0x7f, 0x7e, 0x7d, 0x7c, 0x7b => @enumFromInt(b), // i32 i64 f32 f64 v128
@@ -1100,8 +1220,12 @@ fn readValType(r: *Reader, kinds: []const CompKind) Error!types.ValType {
         // already reads. Symmetry between two readers was achieved by teaching both of them a
         // byte the format does not define. *Two readers agreeing is not evidence either is
         // right — it is the same trap one level up.*
-        0x63 => try readHeapTypeRef(r, true, kinds), // (ref null ht)
-        0x64 => try readHeapTypeRef(r, false, kinds), // (ref ht) — non-nullable
+        // An unknown type index is named at the REFERENCE TYPE's first byte, with its number
+        // (wasm-tools; review 2026-12-02 — it was "index out of bounds" at the index byte).
+        0x63, 0x64 => readHeapTypeRef(r, b == 0x63, kinds) catch |e| {
+            if (e == error.IndexOutOfRange) r.mark = start;
+            return e;
+        },
         else => error.BadValType,
     };
 }
@@ -1140,7 +1264,19 @@ fn readHeapTypeRefEx(r: *Reader, nullable: bool, kinds: []const CompKind, exact_
         // a belt-and-suspenders backstop kept in case `readVarS33` ever changes.
         if (ht > std.math.maxInt(u32)) return error.IndexOutOfRange;
         const ti: u32 = @intCast(ht);
-        if (ti >= kinds.len) return error.IndexOutOfRange;
+        if (ti >= kinds.len) {
+            if (!lenient_type_refs) {
+                heap_unknown = ti; // its number, for the refusal's words (`decodeDiag`)
+                return error.IndexOutOfRange;
+            }
+            // In the type section: parsed, then judged with its group ("unknown type N"). An index too
+            // large to encode is remembered instead; either way the group is refused.
+            if (ti > types.ValType.max_concrete_index) {
+                if (huge_unknown_type == null) huge_unknown_type = .{ .member = decoding_type, .index = ti };
+                return if (nullable) .anyref else .anyref_nn;
+            }
+            return types.ValType.concreteRef(nullable, .@"struct", ti);
+        }
         // ⚠️ `concreteRef` MASKS with `index_mask`, so an index above it silently truncates — and
         // a large index can truncate to a small VALID one, which is type confusion rather than a
         // wrong number. The bound is enforced here rather than left to `kinds.len` because
@@ -1176,16 +1312,20 @@ fn readHeapTypeRefEx(r: *Reader, nullable: bool, kinds: []const CompKind, exact_
         // opaque"), so a malformed type was thereafter indistinguishable from a
         // real externref in validation, the C-ABI type objects, and the `.wast`
         // linker's import check. `readValType` and `opcode.readHeapType` both
-        // reject — this was the one reader that fell through.
-        else => return error.BadValType,
+        // reject — this was the one reader that fell through. Its own error since review 2026-12-02,
+        // so the words can say "invalid heap type" where wasm-tools does (a table's element type).
+        else => return error.BadHeapType,
     };
     return if (nullable) both[0] else both[1];
 }
 
 fn readValTypes(a: std.mem.Allocator, r: *Reader, kinds: []const CompKind) Error![]const types.ValType {
-    const n = try r.readVecLen();
-    const vts = try a.alloc(types.ValType, n);
-    for (vts) |*v| v.* = try readValType(r, kinds);
+    const n = try r.readVarU32();
+    const vts = try a.alloc(types.ValType, r.vecCap(n));
+    for (0..n) |vi| {
+        if (vi == vts.len) return r.eofHere();
+        vts[vi] = try readValType(r, kinds);
+    }
     return vts;
 }
 
@@ -1232,14 +1372,18 @@ fn readName(a: std.mem.Allocator, r: *Reader) Error![]const u8 {
 /// table is indistinguishable after the fact from no flag at all — a caller inspecting the result
 /// would accept a module no other runtime does. The bit's PRESENCE is only knowable here.
 fn readLimits(r: *Reader, comptime allow_page_size: bool) Error!Limits {
+    const flag_at = r.pos;
     const flag = try r.readByte();
     // bit 0 = has max, bit 1 = shared (threads), bit 2 = i64 index (memory64),
     // bit 3 = custom page size (custom-page-sizes), which appends a log2 field AFTER min/max.
     if (flag > 0x0f) return error.MalformedFlag;
     const is64 = flag & 0x04 != 0;
-    // A 32-bit memory's min/max are u32; a 64-bit memory's are u64.
-    const min: u64 = if (is64) try r.readVarU64() else try r.readVarU32();
-    const max: ?u64 = if (flag & 0x01 != 0) (if (is64) try r.readVarU64() else try r.readVarU32()) else null;
+    // min/max are u64 whatever the index type (Wasm 3.0 `limits ::= 0x00 n:u64`), the range judged
+    // by `MemoryType.fault` / `TableType.fault` (review below-floor items, 2026-12-02: read as u32, a
+    // 32-bit memory's or table's `0` written in 6 bytes was refused — modules wasm-tools accepts —
+    // and a count past 2^32 was an LEB error where wasm-tools names the ceiling).
+    const min: u64 = try r.readVarU64();
+    const max: ?u64 = if (flag & 0x01 != 0) try r.readVarU64() else null;
     // ⚠️ ORDER MATTERS: the page-size field trails min/max, so it must be read last. Reading it
     // with the flag byte would silently mis-frame every following field.
     // The VALUE is not checked here — `validate` owns "is this a legal page size", so a bad one
@@ -1248,7 +1392,13 @@ fn readLimits(r: *Reader, comptime allow_page_size: bool) Error!Limits {
         if (!allow_page_size) return error.MalformedFlag; // tables: see the doc comment
         const v = try r.readVarU32();
         // Bound only what the u8 must hold; §3 legality (0 or 16) is the validator's call.
-        if (v > 64) return error.InvalidPageSize;
+        // A log2 of 64 or more cannot be a page size at all: wasm-tools refuses it while PARSING, at
+        // the limits' flag byte, before min > max (measured; review below-floor items, 2026-12-02).
+        // Below 64, `MemoryType.fault` judges it, after min > max.
+        if (v >= 64) {
+            r.mark = flag_at;
+            return error.InvalidPageSize;
+        }
         break :blk @intCast(v);
     } else 16;
     return .{ .min = min, .max = max, .shared = flag & 0x02 != 0, .is64 = is64, .page_size_log2 = ps_log2 };
@@ -1349,15 +1499,32 @@ fn skipConstExpr(r: *Reader) Error!void {
 fn decodeTypeSection(d: *Decoder, r: *Reader) Error!void {
     // The pre-scan reads with a COPY of the reader, so it records its own position on a refusal
     // (C50 stage B): an error found here is at the pre-scan's item, not the section's start.
-    d.type_kinds = blk: {
-        var scan = r.*; // Reader is a value cursor — copy for the pre-scan pass.
-        errdefer if (d.err_at.* == null) {
-            d.err_at.* = scan.errOffset();
-        };
-        break :blk try prescanTypeKinds(d.a, &scan);
+    //
+    // 🔒 A pre-scan refusal waits for its rec group (review below-floor items, 2026-12-02). wasm-tools
+    // reads the section group by group, judging each group as it ends, so a too-deep type (or a bad
+    // supertype) in an EARLIER group is named before a malformed entry in a later one. The pre-scan
+    // runs ahead over the whole section; on a refusal it keeps the kinds of the groups it finished
+    // and the start of the group it failed in, and the main pass below decodes and judges every
+    // group before that one first, then gives the pre-scan's refusal at the pre-scan's offset.
+    var kinds: std.ArrayList(CompKind) = .empty;
+    var scan = r.*; // Reader is a value cursor — copy for the pre-scan pass.
+    var failed_group: ?usize = null;
+    var pre_err: ?Error = null;
+    var pre_at: usize = 0;
+    prescanTypeKinds(d.a, &scan, &kinds, &failed_group) catch |e| {
+        pre_err = e;
+        pre_at = scan.errOffset();
+        if (failed_group == null) return failAt(d, pre_at, e); // at the count, before any group
     };
+    d.type_kinds = kinds.items;
+    // While the section's own types are decoded, a reference to a type that does not exist (yet) is
+    // PARSED and judged with its group (`checkGroup`, "unknown type N"), as wasm-tools does.
+    lenient_type_refs = true;
+    huge_unknown_type = null;
+    defer lenient_type_refs = false;
 
     var t: TypeLists = .{};
+    var canon: CanonState = .{};
     // Rec-group extent per type index. Flattening the groups away lost the one
     // piece of information canonicalisation needs — which references are
     // INTERNAL to a group — so a standalone type is recorded as a group of one.
@@ -1367,9 +1534,12 @@ fn decodeTypeSection(d: *Decoder, r: *Reader) Error!void {
     while (nrec > 0) : (nrec -= 1) {
         const start: u32 = @intCast(t.comp.items.len);
         var members: u32 = 1;
+        const group_at = r.offset(); // where a group's refusals are named: the rec group, or the lone type
+        if (pre_err) |e| if (failed_group.? == group_at) return failAt(d, pre_at, e);
         if (try r.peekByte() == 0x4e) {
             _ = try r.readByte(); // rec group
             members = try r.readVarU32();
+            if (members > decode_limits.types) return error.RecGroupTooLarge; // at the count, as wasm-tools
             var k = members;
             while (k > 0) : (k -= 1) try decodeSubType(d, r, &t);
         } else {
@@ -1380,7 +1550,9 @@ fn decodeTypeSection(d: *Decoder, r: *Reader) Error!void {
             try rec_start.append(d.a, start);
             try rec_len.append(d.a, members);
         }
+        try checkGroup(d, &t, start, members, group_at, rec_start.items, rec_len.items, &canon);
     }
+    if (pre_err) |e| return failAt(d, pre_at, e); // the main pass ended first (cannot, but never silent)
     d.comp_types = try t.comp.toOwnedSlice(d.a);
     d.supertypes = try t.supers.toOwnedSlice(d.a);
     d.type_finals = try t.finals.toOwnedSlice(d.a);
@@ -1388,9 +1560,26 @@ fn decodeTypeSection(d: *Decoder, r: *Reader) Error!void {
     d.describes = try t.describes.toOwnedSlice(d.a);
     d.rec_start = try rec_start.toOwnedSlice(d.a);
     d.rec_len = try rec_len.toOwnedSlice(d.a);
-    try checkTypeRefScope(d.comp_types, d.rec_start, d.rec_len);
-    d.canon = try canonicalizeTypes(d.a, d);
+    try checkTypeRefScope(d.comp_types, d.rec_start, d.rec_len); // `checkGroup` has; kept as a backstop
+    d.canon = try canon.ids.toOwnedSlice(d.a);
 }
+
+/// While the type section decodes: refs to types past the known ones are parsed (judged by
+/// `checkGroup`). Per-thread, set and cleared by `decodeTypeSection` only.
+threadlocal var lenient_type_refs: bool = false;
+/// The type index a heap type named but the module lacks (outside the type section), for the words.
+threadlocal var heap_unknown: ?u32 = null;
+/// The first such ref too large to encode (past `ValType.max_concrete_index`), judged first.
+threadlocal var huge_unknown_type: ?struct { member: usize, index: u32 } = null;
+/// The type index `decodeSubType` is decoding, for `huge_unknown_type`.
+threadlocal var decoding_type: usize = 0;
+
+/// Canonical ids assigned group by group as the section decodes (see `canonicalizeTypes`).
+const CanonState = struct {
+    ids: std.ArrayList(u32) = .empty,
+    interned: std.StringHashMapUnmanaged(u32) = .{},
+    key: std.ArrayList(u8) = .empty,
+};
 
 /// The parallel per-type-index arrays the type section accumulates. Grouped
 /// into one struct so `decodeSubType` keeps a two-argument shape as the
@@ -1401,7 +1590,103 @@ const TypeLists = struct {
     finals: std.ArrayList(bool) = .empty,
     descriptors: std.ArrayList(?u32) = .empty,
     describes: std.ArrayList(?u32) = .empty,
+    /// Each type's subtype depth (0 with no supertype), for the v46 limit; filled by `checkGroup`.
+    depths: std.ArrayList(u32) = .empty,
+    /// How many supertypes each type DECLARED (more than one is refused by `checkGroup`).
+    nsupers: std.ArrayList(u32) = .empty,
 };
+
+/// Judge one rec group (or lone type) once it has parsed, in wasm-tools' order, every refusal named
+/// at the group's start — its `0x4e`, or the lone type's first byte (measured, wasm-tools 1.263):
+/// more than one supertype ("multiple supertypes"), a supertype that is not a PRIOR type, a FINAL
+/// supertype, and (contract v46, letter C62) a chain deeper than 63. Before this the first two were
+/// `BadType` at the byte that showed them and finality was a VALIDATION refusal, so a module with
+/// two faults was named by a different one than wasm-tools names (review below-floor items).
+/// Whether the sub type MATCHES its supertype stays at validation (`InvalidSubtype`).
+fn checkGroup(d: *Decoder, t: *TypeLists, start: u32, members: u32, group_at: usize, rec_start: []const u32, rec_len: []const u32, canon: *CanonState) Error!void {
+    const end: u32 = start + members;
+    // Pass 1 (wasm-tools: while PARSING the group): more than one supertype, in any member.
+    for (start..end) |i| if (t.nsupers.items[i] > 1) return failAt(d, group_at, error.MultipleSupertypes);
+    // Pass 2, member by member (measured): a supertype that is not a PRIOR type, then a reference to a
+    // type that does not exist or lies past this group ("unknown type N").
+    for (start..end) |i| {
+        if (t.supers.items[i]) |s| if (s >= i) return failAt(d, group_at, error.SupertypeNotBefore);
+        if (huge_unknown_type) |h| if (h.member == i) return failAt(d, group_at, noteWith(d, .type_index, h.index, error.IndexOutOfRange));
+        if (firstRefAtOrPast(t.comp.items[i], end)) |n| return failAt(d, group_at, noteWith(d, .type_index, n, error.IndexOutOfRange));
+    }
+    // Pass 3, member by member: a FINAL supertype, a sub type that does not MATCH it, then depth.
+    try canonGroup(d.a, t, start, members, canon);
+    var view: Module = undefined; // only the type fields are read by the subtype check
+    view.comp_types = t.comp.items;
+    view.supertypes = t.supers.items;
+    view.type_finals = t.finals.items;
+    view.descriptors = t.descriptors.items;
+    view.describes = t.describes.items;
+    view.canon = canon.ids.items;
+    view.rec_start = rec_start;
+    view.rec_len = rec_len;
+    for (start..end) |i| {
+        var depth: u32 = 0;
+        if (t.supers.items[i]) |s| {
+            if (validate.subtypeFault(&view, @intCast(i), s)) |why| return failAt(d, group_at, if (why == .final)
+                error.FinalSupertype
+            else
+                noteWith(d, .subtype_fault, @intFromEnum(why), error.SubtypeMismatch));
+            depth = t.depths.items[s] + 1;
+            if (depth > decode_limits.subtype_depth) return failAt(d, group_at, noteWith(d, .subtype_depth, depth, error.SubtypeTooDeep));
+        }
+        try t.depths.append(d.a, depth);
+    }
+}
+
+/// The first concrete type index a composite type names that is `limit` or more.
+fn firstRefAtOrPast(c: CompType, limit: u32) ?u32 {
+    const at = struct {
+        fn f(v: types.ValType, l: u32) ?u32 {
+            return if (v.isConcrete() and v.concreteIndex() >= l) v.concreteIndex() else null;
+        }
+    }.f;
+    switch (c) {
+        .func => |fnc| {
+            for (fnc.params) |v| if (at(v, limit)) |n| return n;
+            for (fnc.results) |v| if (at(v, limit)) |n| return n;
+        },
+        .@"struct" => |fs| for (fs) |fld| if (at(fld.storage.unpacked(), limit)) |n| return n,
+        .array => |fld| if (at(fld.storage.unpacked(), limit)) |n| return n,
+    }
+    return null;
+}
+
+/// Canonicalise ONE rec group, appending its members' ids (the loop body of `canonicalizeTypes`,
+/// run as each group decodes, so the subtype check can compare types across groups).
+fn canonGroup(a: std.mem.Allocator, t: *const TypeLists, start: u32, len: u32, cs: *CanonState) Error!void {
+    cs.key.clearRetainingCapacity();
+    const canon = cs.ids.items; // ids of every earlier group
+    var k: u32 = 0;
+    while (k < len) : (k += 1) {
+        const i = start + k;
+        try cs.key.append(a, if (t.finals.items[i]) 1 else 0);
+        if (t.supers.items[i]) |s| {
+            try cs.key.append(a, 1);
+            try writeTypeRef(a, &cs.key, s, start, len, canon);
+        } else try cs.key.append(a, 0);
+        for ([_]?u32{ t.descriptors.items[i], t.describes.items[i] }) |maybe_link| {
+            if (maybe_link) |l| {
+                try cs.key.append(a, 1);
+                try writeTypeRef(a, &cs.key, l, start, len, canon);
+            } else try cs.key.append(a, 0);
+        }
+        try writeCompType(a, &cs.key, t.comp.items[i], start, len, canon);
+    }
+    const gop = try cs.interned.getOrPut(a, cs.key.items);
+    if (!gop.found_existing) {
+        gop.key_ptr.* = try a.dupe(u8, cs.key.items);
+        gop.value_ptr.* = start;
+    }
+    const base = gop.value_ptr.*;
+    k = 0;
+    while (k < len) : (k += 1) try cs.ids.append(a, base + k);
+}
 
 /// Reject a `(ref $t)` that points FORWARD, past the end of its own rec group
 /// (§3.1.1: a type may only refer to types declared before it or inside its own
@@ -1568,7 +1853,9 @@ fn writeCompType(a: std.mem.Allocator, out: *std.ArrayList(u8), c: CompType, sta
 /// carrying a supertype list (GC MVP: at most one), then a composite type.
 fn decodeSubType(d: *Decoder, r: *Reader, t: *TypeLists) Error!void {
     const comp = &t.comp;
+    decoding_type = comp.items.len;
     var super: ?u32 = null;
+    var nsupers: u32 = 0;
     // FINAL unless an explicit `0x50` says otherwise: a bare composite type is
     // shorthand for `sub final`, and `0x4f` is the spelled-out form. Only `0x50`
     // opens a type for extension.
@@ -1581,16 +1868,14 @@ fn decodeSubType(d: *Decoder, r: *Reader, t: *TypeLists) Error!void {
     if (tag == 0x50 or tag == 0x4f) {
         final = tag == 0x4f;
         _ = try r.readByte();
-        const ns = try r.readVarU32();
-        if (ns > 1) return error.BadType; // MVP allows at most one supertype
-        if (ns == 1) {
-            super = try r.readVarU32();
-            // A supertype must be a PRIOR type (a lower index than this one,
-            // whose index is `comp.items.len` — it hasn't been appended yet). This
-            // makes the supertype chain strictly decreasing, so `isSubtype`'s walk
-            // can't loop forever on a self- or forward-referential supertype.
-            if (super.? >= comp.items.len) return error.BadType;
-        }
+        // Every declared supertype is READ here and JUDGED by `checkGroup` once the rec group has
+        // parsed, as wasm-tools does: more than one (GC allows one), not a prior type, final. The
+        // prior-type rule keeps the supertype chain strictly decreasing, so `isSubtype`'s walk can't
+        // loop on a self- or forward-referential supertype; `checkGroup` refuses before any walk.
+        nsupers = try r.readVarU32();
+        if (nsupers > decode_limits.supertypes) return error.TooManySupertypes; // (the pre-scan's own check)
+        var k = nsupers;
+        while (k > 0) : (k -= 1) super = try r.readVarU32();
     }
     // custom-descriptors: `0x4c <typeidx>` (describes) then `0x4d <typeidx>`
     // (descriptor), at most one each and in THAT order — both sit between the
@@ -1614,7 +1899,9 @@ fn decodeSubType(d: *Decoder, r: *Reader, t: *TypeLists) Error!void {
         descriptor = try r.readVarU32();
     }
 
-    try comp.append(d.a, try decodeCompType(d, r));
+    const ct = try decodeCompType(d, r);
+    try t.nsupers.append(d.a, nsupers);
+    try comp.append(d.a, ct);
     try t.supers.append(d.a, super);
     try t.finals.append(d.a, final);
     try t.describes.append(d.a, describes);
@@ -1629,10 +1916,11 @@ fn decodeCompType(d: *Decoder, r: *Reader) Error!CompType {
             .results = try readValTypes(d.a, r, d.type_kinds),
         } },
         0x5f => blk: {
-            var n = try r.readVecLen();
-            const fs = try d.a.alloc(FieldType, n);
+            var n = try r.readVarU32();
+            const fs = try d.a.alloc(FieldType, r.vecCap(n));
             var i: usize = 0;
             while (n > 0) : (n -= 1) {
+                if (i == fs.len) return r.eofHere();
                 fs[i] = try readFieldType(r, d.type_kinds);
                 i += 1;
             }
@@ -1648,22 +1936,25 @@ fn decodeCompType(d: *Decoder, r: *Reader) Error!CompType {
 // without resolving inner reference types (whose family may forward-reference a
 // later type). Deliberately mirrors the pass-B structure above.
 
-fn prescanTypeKinds(a: std.mem.Allocator, r: *Reader) Error![]const CompKind {
-    var kinds: std.ArrayList(CompKind) = .empty;
+/// `kinds` receives each type's kind as it is scanned; `group_at` is set to the start of each rec
+/// group (or lone type) before it is scanned, so on a refusal it names the group that failed — null
+/// when the refusal comes before any group (the count).
+fn prescanTypeKinds(a: std.mem.Allocator, r: *Reader, kinds: *std.ArrayList(CompKind), group_at: *?usize) Error!void {
     var nrec = try r.readVarU32();
     // The COUNT is refused where it stands, as wasmtime names it (review BASIC-2); a count within the
     // limit whose rec groups hold more types is still refused per type, by `scanSubType`.
     if (nrec > decode_limits.types) return error.TooManyTypes;
     while (nrec > 0) : (nrec -= 1) {
+        group_at.* = r.offset();
         if (try r.peekByte() == 0x4e) {
             _ = try r.readByte();
             var k = try r.readVarU32();
-            while (k > 0) : (k -= 1) try scanSubType(a, r, &kinds);
+            if (k > decode_limits.types) return error.RecGroupTooLarge; // at the count (wasm-tools)
+            while (k > 0) : (k -= 1) try scanSubType(a, r, kinds);
         } else {
-            try scanSubType(a, r, &kinds);
+            try scanSubType(a, r, kinds);
         }
     }
-    return kinds.toOwnedSlice(a);
 }
 
 fn scanSubType(a: std.mem.Allocator, r: *Reader, kinds: *std.ArrayList(CompKind)) Error!void {
@@ -1673,6 +1964,9 @@ fn scanSubType(a: std.mem.Allocator, r: *Reader, kinds: *std.ArrayList(CompKind)
     if (tag == 0x50 or tag == 0x4f) {
         _ = try r.readByte();
         var ns = try r.readVarU32();
+        // wasm-tools PARSES at most 5 supertypes; more is refused at the count (2-5 parse, then
+        // "multiple supertypes" when the group is judged).
+        if (ns > decode_limits.supertypes) return error.TooManySupertypes;
         while (ns > 0) : (ns -= 1) _ = try r.readVarU32(); // supertype indices
     }
     // The custom-descriptors clauses, skipped in the same order `decodeSubType`
@@ -1751,7 +2045,9 @@ fn skipFieldType(r: *Reader) Error!void {
     } else {
         try skipValType(r);
     }
-    _ = try r.readByte(); // mutability
+    // The mutability byte is JUDGED here too, as `readFieldType` does: a bad one must stop the pre-scan
+    // where it is, not let it read on out of step (review 2026-12-02, wasm-tools' "malformed mutability").
+    if (try r.readByte() > 0x01) return refuseAfter(r, error.MalformedFlag);
 }
 
 fn funcTypeAt(d: *Decoder, type_index: u32) Error!FuncType {
@@ -1763,11 +2059,13 @@ fn funcTypeAt(d: *Decoder, type_index: u32) Error!FuncType {
 }
 
 fn decodeImportSection(d: *Decoder, r: *Reader) Error![]const Import {
-    const count = try r.readVecLen();
+    const count = try r.readVarU32(); // the entries run until one finds the data's end (`Reader.vecCap`)
     // C50 item 2 (contract v44): refused before the list is allocated.
     if (count > decode_limits.imports) return error.TooManyImports;
-    const list = try d.a.alloc(Import, count);
-    for (list) |*imp| {
+    const list = try d.a.alloc(Import, r.vecCap(count));
+    for (0..count) |vi| {
+        if (vi == list.len) return r.eofHere();
+        const imp = &list[vi];
         // C50 stage B: an index refusal names the import ENTRY's start, as wasm-tools does.
         const entry_at = r.offset();
         imp.module = try readName(d.a, r);
@@ -1790,11 +2088,18 @@ fn decodeImportSection(d: *Decoder, r: *Reader) Error![]const Import {
             },
             .table => blk: {
                 const tt = try readTableType(r, d.type_kinds);
+                try refuseTableFault(d, entry_at, tt); // its limits, at the entry (wasm-tools)
                 try d.table_space.append(d.a, tt);
                 break :blk .{ .table = tt };
             },
             .memory => blk: {
+                // Contract v46: the 101st memory, imported, is refused at ITS import entry, where
+                // wasm-tools names it (measured: 101 imported memories → the last entry's offset) —
+                // AFTER the entry parses, as there, so a malformed entry keeps its own refusal.
                 const mt: MemoryType = .{ .limits = try readLimits(r, true) };
+                // The entry's TYPE is judged first, then the count — wasm-tools' order.
+                try refuseMemoryFault(d, entry_at, mt);
+                if (d.mem_space.items.len >= decode_limits.memories) return failAt(d, entry_at, error.TooManyMemories);
                 try d.mem_space.append(d.a, mt);
                 break :blk .{ .memory = mt };
             },
@@ -1821,12 +2126,14 @@ fn decodeImportSection(d: *Decoder, r: *Reader) Error![]const Import {
 }
 
 fn decodeFunctionSection(d: *Decoder, r: *Reader) Error![]const u32 {
-    const count = try r.readVecLen();
+    const count = try r.readVarU32(); // the entries run until one finds the data's end (`Reader.vecCap`)
     // C50 item 2 (contract v44): refused before the list is allocated. (Imported functions count too.)
     if (d.func_space.items.len + count > decode_limits.functions) return error.TooManyFunctions;
     d.defined_funcs = count;
-    const list = try d.a.alloc(u32, count);
-    for (list) |*i| {
+    const list = try d.a.alloc(u32, r.vecCap(count));
+    for (0..count) |vi| {
+        if (vi == list.len) return r.eofHere();
+        const i = &list[vi];
         i.* = try r.readVarU32();
         try d.func_space.append(d.a, try funcTypeAt(d, i.*));
         try d.func_type_space.append(d.a, i.*);
@@ -1837,15 +2144,20 @@ fn decodeFunctionSection(d: *Decoder, r: *Reader) Error![]const u32 {
 /// Tag section (§5.5.14, EH proposal): a vector of tags, each an attribute byte
 /// (0x00 = exception) followed by a type index. Returns the type indices.
 fn decodeTagSection(d: *Decoder, r: *Reader) Error![]const u32 {
-    const count = try r.readVecLen();
+    const count = try r.readVarU32(); // the entries run until one finds the data's end (`Reader.vecCap`)
     // C50 item 2 (contract v44): refused before the list is allocated. (Imported tags count too.)
     if (d.tag_space.items.len + count > decode_limits.tags) return error.TooManyTags;
-    const list = try d.a.alloc(u32, count);
-    for (list) |*i| {
+    const list = try d.a.alloc(u32, r.vecCap(count));
+    for (0..count) |vi| {
+        if (vi == list.len) return r.eofHere();
+        const i = &list[vi];
+        const entry_at = r.offset();
         const attr = try r.readByte();
         if (attr != 0x00) return error.MalformedFlag; // only the exception attribute (0) exists
         i.* = try r.readVarU32();
-        try d.tag_space.append(d.a, try funcTypeAt(d, i.*)); // defined tags follow imported ones
+        // A bad type index is named at the tag ENTRY, as wasm-tools does (review 2026-12-02).
+        const ft = funcTypeAt(d, i.*) catch |e| return failAt(d, entry_at, e);
+        try d.tag_space.append(d.a, ft); // defined tags follow imported ones
         try d.tag_type_space.append(d.a, i.*);
     }
     return list;
@@ -1856,6 +2168,7 @@ fn decodeTableSection(d: *Decoder, r: *Reader) Error!void {
     // C50 item 2 (contract v44): refused before the list is allocated. (Imported tables count too.)
     if (d.table_space.items.len + count > decode_limits.tables) return error.TooManyTables;
     while (count > 0) : (count -= 1) {
+        const entry_at = r.offset(); // a table type's fault is named here, as wasm-tools does
         // §5.5.6: `table ::= tt:tabletype | 0x40 0x00 tt:tabletype e:expr`. The
         // second form (function-references) carries an explicit initializer.
         // `0x40` is not a valtype byte, so the whole form used to decode as
@@ -1863,12 +2176,15 @@ fn decodeTableSection(d: *Decoder, r: *Reader) Error!void {
         // with a non-nullable `(ref func)` element type, which cannot be
         // expressed WITHOUT this form.
         if ((try r.peekByte()) != 0x40) {
-            try d.table_space.append(d.a, try readTableType(r, d.type_kinds));
+            const tt = try readTableType(r, d.type_kinds);
+            try refuseTableFault(d, entry_at, tt);
+            try d.table_space.append(d.a, tt);
             continue;
         }
         _ = try r.readByte(); // 0x40
         if ((try r.readByte()) != 0x00) return error.MalformedFlag; // reserved
         var tt = try readTableType(r, d.type_kinds);
+        try refuseTableFault(d, entry_at, tt);
         tt.init_expr = try readConstExprBytes(d.a, r);
         try d.table_space.append(d.a, tt);
     }
@@ -1876,7 +2192,30 @@ fn decodeTableSection(d: *Decoder, r: *Reader) Error!void {
 
 fn decodeMemorySection(d: *Decoder, r: *Reader) Error!void {
     var count = try r.readVarU32();
-    while (count > 0) : (count -= 1) try d.mem_space.append(d.a, .{ .limits = try readLimits(r, true) });
+    // Contract v46 (letter C62): imported and defined memories together, refused at the count, as
+    // wasm-tools does; measured without it: 3,000,000 empty memories in 6 MB took 189 MB to validate.
+    if (d.mem_space.items.len + count > decode_limits.memories) return error.TooManyMemories;
+    while (count > 0) : (count -= 1) {
+        const entry_at = r.offset();
+        const mt: MemoryType = .{ .limits = try readLimits(r, true) };
+        try refuseMemoryFault(d, entry_at, mt);
+        try d.mem_space.append(d.a, mt);
+    }
+}
+
+/// Refuse a memory type that `MemoryType.fault` finds invalid, AT DECODE and at its entry, in
+/// wasm-tools' words (review below-floor items, 2026-12-02: these were validation refusals named
+/// `InvalidLimits` / `InvalidPageSize`, with no offset). The note packs the fault (low byte), log2
+/// of the page size (next byte) and memory64 (bit 16) for `refusalWords`.
+fn refuseTableFault(d: *Decoder, entry_at: usize, tt: TableType) Error!void {
+    const f = tt.fault() orelse return;
+    return failAt(d, entry_at, noteWith(d, .table_fault, @intFromEnum(f), error.InvalidTableType));
+}
+
+fn refuseMemoryFault(d: *Decoder, entry_at: usize, mt: MemoryType) Error!void {
+    const f = mt.fault() orelse return;
+    const v = @intFromEnum(f) | @as(u64, mt.limits.page_size_log2) << 8 | @as(u64, @intFromBool(mt.limits.is64)) << 16;
+    return failAt(d, entry_at, noteWith(d, .memory_fault, v, error.InvalidMemoryType));
 }
 
 fn decodeGlobalSection(d: *Decoder, r: *Reader) Error!void {
@@ -1890,11 +2229,13 @@ fn decodeGlobalSection(d: *Decoder, r: *Reader) Error!void {
 }
 
 fn decodeExportSection(d: *Decoder, r: *Reader) Error![]const Export {
-    const count = try r.readVecLen();
+    const count = try r.readVarU32(); // the entries run until one finds the data's end (`Reader.vecCap`)
     // C50 item 2 (contract v44): refused before the list is allocated.
     if (count > decode_limits.exports) return error.TooManyExports;
-    const list = try d.a.alloc(Export, count);
-    for (list) |*e| {
+    const list = try d.a.alloc(Export, r.vecCap(count));
+    for (0..count) |vi| {
+        if (vi == list.len) return r.eofHere();
+        const e = &list[vi];
         const entry_at = r.offset(); // C50 stage B: an index refusal names the ENTRY, as wasm-tools does
         e.name = try readName(d.a, r);
         const kind: types.ExternKind = @enumFromInt(try r.readByte());
@@ -1951,8 +2292,15 @@ fn decodeLocals(a: std.mem.Allocator, r: *Reader, kinds: []const CompKind) Error
     var locals: std.ArrayList(Local) = .empty;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
+        const group_at = r.pos;
         const count = try r.readVarU32();
-        const ty = try readValType(r, kinds);
+        const ty = readValType(r, kinds) catch |e| {
+            // An UNKNOWN type index is named at the group's first byte (its count), as wasm-tools 1.263
+            // does (measured: one group, the second group, a 2-byte count, `ref` and `ref null`); a
+            // malformed type keeps its own byte.
+            if (e == error.IndexOutOfRange and heap_unknown != null) r.mark = group_at;
+            return e;
+        };
         try locals.append(a, .{ .count = count, .type = ty });
     }
     return locals.toOwnedSlice(a);
@@ -1979,19 +2327,25 @@ fn readConstExprBytes(a: std.mem.Allocator, r: *Reader) Error![]const u8 {
 }
 
 fn readFuncVec(a: std.mem.Allocator, r: *Reader) Error![]const u32 {
-    const n = try r.readVecLen();
+    const n = try r.readVarU32();
     if (n > decode_limits.element_items) return error.TooManyElementItems; // C50 item 2, before the alloc
-    const funcs = try a.alloc(u32, n);
-    for (funcs) |*f| f.* = try r.readVarU32();
+    const funcs = try a.alloc(u32, r.vecCap(n));
+    for (0..n) |vi| {
+        if (vi == funcs.len) return r.eofHere();
+        funcs[vi] = try r.readVarU32();
+    }
     return funcs;
 }
 
 /// Read a vector of element const-expressions (each terminated by `end`).
 fn readExprVec(a: std.mem.Allocator, r: *Reader) Error![]const []const u8 {
-    const n = try r.readVecLen();
+    const n = try r.readVarU32();
     if (n > decode_limits.element_items) return error.TooManyElementItems; // C50 item 2, before the alloc
-    const exprs = try a.alloc([]const u8, n);
-    for (exprs) |*e| e.* = try readConstExprBytes(a, r);
+    const exprs = try a.alloc([]const u8, r.vecCap(n));
+    for (0..n) |vi| {
+        if (vi == exprs.len) return r.eofHere();
+        exprs[vi] = try readConstExprBytes(a, r);
+    }
     return exprs;
 }
 
@@ -2001,11 +2355,13 @@ const no_exprs: []const []const u8 = &.{};
 /// Decode the element section (§5.5.12): all 8 flag variants — active /
 /// passive / declarative, in either the func-index or const-expr form.
 fn decodeElementSection(d: *Decoder, r: *Reader) Error![]const Element {
-    const count = try r.readVecLen();
+    const count = try r.readVarU32(); // the entries run until one finds the data's end (`Reader.vecCap`)
     // C50 item 2 (contract v44): refused before the list is allocated.
     if (count > decode_limits.element_segments) return error.TooManyElementSegments;
-    const list = try d.a.alloc(Element, count);
-    for (list) |*e| {
+    const list = try d.a.alloc(Element, r.vecCap(count));
+    for (0..count) |vi| {
+        if (vi == list.len) return r.eofHere();
+        const e = &list[vi];
         const seg_at = r.offset(); // an over-long item list names its SEGMENT, as wasmtime (review BASIC-2)
         const flags = try r.readVarU32();
         // 🚨 **Flags 0–7 only** (§5.5.12; 2026-10-24). The bits below were read and nothing above
@@ -2047,11 +2403,13 @@ fn decodeElementSection(d: *Decoder, r: *Reader) Error![]const Element {
 }
 
 fn decodeDataSection(d: *Decoder, r: *Reader) Error![]const DataSegment {
-    const count = try r.readVecLen();
+    const count = try r.readVarU32(); // the entries run until one finds the data's end (`Reader.vecCap`)
     // C50 item 2 (contract v44): refused before the list is allocated.
     if (count > decode_limits.data_segments) return error.TooManyDataSegments;
-    const list = try d.a.alloc(DataSegment, count);
-    for (list) |*seg| {
+    const list = try d.a.alloc(DataSegment, r.vecCap(count));
+    for (0..count) |vi| {
+        if (vi == list.len) return r.eofHere();
+        const seg = &list[vi];
         switch (try r.readVarU32()) { // segment flags (§5.5.14)
             0 => seg.* = .{ .active = true, .mem_index = 0, .offset_expr = try readConstExprBytes(d.a, r), .bytes = try readByteVec(d.a, r) },
             1 => seg.* = .{ .active = false, .mem_index = 0, .offset_expr = &.{}, .bytes = try readByteVec(d.a, r) },
@@ -2064,41 +2422,68 @@ fn decodeDataSection(d: *Decoder, r: *Reader) Error![]const DataSegment {
 
 /// `payload_base` is the code section payload's absolute offset in the module,
 /// so each body can record where its bytes live in the original binary.
-fn decodeCodeSection(d: *Decoder, r: *Reader, payload_base: usize) Error![]const Code {
+/// `file_after`: the module's bytes after this section; `overrun`: the declared size ran past them.
+fn decodeCodeSection(d: *Decoder, r: *Reader, payload_base: usize, file_after: usize, overrun: bool) Error![]const Code {
     // 🔒 C50 stage C, wasmtime's ORDER: the code count is compared with the function count as soon as
-    // it is read — before it is weighed against the bytes left (`readVecLen`'s guard, kept next).
-    const count = try r.readVarU32();
+    // it is read.
+    //
+    // A count cut off by the section's end is named at the count's FIRST byte when more of the module
+    // follows the section, and at the missing byte when the module ends there — wasm-tools' offsets,
+    // measured on every section kind: only the code section names the count itself (review 2026-12-02,
+    // the round-6 hardening re-review; `Reader.nextByte` names the missing byte everywhere else).
+    const count_at = r.pos;
+    const count = r.readVarU32() catch |e| {
+        if (e == error.UnexpectedEof and file_after > 0) r.mark = count_at;
+        return e;
+    };
     if (count != d.defined_funcs) return error.FunctionCodeMismatch;
-    if (count > r.remaining()) return error.UnexpectedEof;
     d.seen_code = true;
-    const list = try d.a.alloc(Code, count);
-    for (list) |*c| {
-        // Each entry is a byte-counted (locals ++ body) blob; decode within it
-        // so a malformed local vector can't run past the entry.
+
+    // 🔒 TWO passes, as wasm-tools reads the section (measured; review below-floor items, 2026-12-02):
+    // first EVERY entry is FRAMED (its size, its bytes) and the section's own end judged — "trailing
+    // bytes" before any body is parsed — then each body is parsed. An entry whose bytes run past the
+    // section is an end-of-file named at its SIZE when the module holds those bytes after the section,
+    // and at its body's start when it does not.
+    const Frame = struct { bytes: []const u8, at: usize };
+    const frames = try d.a.alloc(Frame, r.vecCap(count));
+    for (0..count) |vi| {
+        if (vi == frames.len) return r.eofHere();
+        const size_at = r.pos;
         const entry_size = try r.readVarU32();
         // C50 item 2 (contract v44): a function body's size, before its bytes are read.
         if (entry_size > decode_limits.function_body_bytes) return refuseAfter(r, error.FunctionBodyTooLarge);
-        const entry = try r.readBytes(entry_size);
-        var er = Reader.initAt(entry, r.offset() - entry.len);
+        if (entry_size > r.remaining()) {
+            r.mark = if (entry_size - r.remaining() <= file_after) size_at else r.pos;
+            return error.UnexpectedEof;
+        }
+        frames[vi] = .{ .bytes = try r.readBytes(entry_size), .at = r.pos - entry_size };
+    }
+    if (!r.atEnd() or overrun) {
+        r.mark = r.pos; // the first byte past the last entry: "trailing bytes at end of section"
+        return error.SectionSizeMismatch;
+    }
+
+    const list = try d.a.alloc(Code, frames.len);
+    for (list, frames) |*c, fr| {
+        // Each entry is a byte-counted (locals ++ body) blob; decode within it
+        // so a malformed local vector can't run past the entry.
+        var er = Reader.initAt(fr.bytes, r.base + fr.at);
         // C50 item 3, stage A: the innermost reader records where it refused (see `Diagnostic`).
         errdefer if (d.err_at.* == null) {
             d.err_at.* = er.errOffset();
         };
         c.locals = try decodeLocals(d.a, &er, d.type_kinds);
-        const rest = entry[er.pos..]; // instruction bytes, incl. terminating end
+        const rest = fr.bytes[er.pos..]; // instruction bytes, incl. terminating end
         const owned = try d.a.alloc(u8, rest.len);
         @memcpy(owned, rest);
         c.body = owned;
-        // `entry` ends at r.pos, so it began at r.pos - entry.len; the body
-        // starts er.pos into it (past the locals vector).
         // Saturate rather than `@intCast`: `body_offset` is a `u32` and this sum
         // is a `usize`, so a >4 GiB module (impossible via the CLI's 64 MB read
         // cap, but the C ABI takes arbitrary embedder bytes) made the cast
         // out-of-range — illegal behaviour in the shipped ReleaseFast build.
         // The offset is only ever used to label a trap backtrace, so a clamped
         // value is a cosmetically wrong line number instead of UB.
-        c.body_offset = std.math.cast(u32, payload_base + (r.pos - entry.len) + er.pos) orelse
-            std.math.maxInt(u32);
+        c.body_offset = std.math.cast(u32, payload_base + fr.at + er.pos) orelse std.math.maxInt(u32);
     }
     return list;
 }
@@ -2248,7 +2633,7 @@ test "rejects a self-referential supertype (would otherwise hang isSubtype)" {
     // type section: one type = sub (0x50) with supertype [0] (itself), func [] -> [].
     const bytes = types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++
         [_]u8{ 0x01, 0x07, 0x01, 0x50, 0x01, 0x00, 0x60, 0x00, 0x00 };
-    try std.testing.expectError(error.BadType, Module.decode(std.testing.allocator, &bytes));
+    try std.testing.expectError(error.SupertypeNotBefore, Module.decode(std.testing.allocator, &bytes));
 }
 
 test "decodes and resolves type/import/function/export sections" {
@@ -2540,6 +2925,246 @@ test "C50: the index-space counts are refused one past their limit" {
     try T.refused(error.TooManyElementSegments, try T.module(a, &.{.{ 9, try T.vec(a, L.element_segments + 1, &.{0x00}) }}));
     try T.refused(error.TooManyDataSegments, try T.module(a, &.{.{ 11, try T.vec(a, L.data_segments + 1, &.{0x00}) }}));
     try T.refused(error.TooManyDataSegments, try T.module(a, &.{.{ 12, try T.count(a, L.data_segments + 1) }}));
+}
+
+test "v46 (letter C62): 100 memories and subtype depth 63 — accepted at, refused one past, in wasm-tools' words and offsets" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const T = limit_test;
+    const L = decode_limits;
+    const at = struct {
+        // The absolute offset of `pos` inside the LAST section's payload `p` of module `m`.
+        fn f(m: []const u8, p: []const u8, pos: usize) usize {
+            return m.len - p.len + pos;
+        }
+    }.f;
+    const words = struct {
+        fn f(m: []const u8, want_err: anyerror, want_at: usize, want: []const u8) !void {
+            var diag: Diagnostic = .{};
+            try std.testing.expectError(want_err, decodeDiag(std.testing.allocator, m, &diag));
+            try std.testing.expectEqual(want_at, diag.offset);
+            var buf: [160]u8 = undefined;
+            try std.testing.expectEqualStrings(want, diag.words(want_err, m, &buf));
+        }
+    }.f;
+    const mem_words = "memories count exceeds limit of 100";
+    const mem = [_]u8{ 0x00, 0x00 }; // flags 0, min 0
+    const imp = [_]u8{ 0x01, 'm', 0x00, 0x02, 0x00, 0x00 }; // (import "m" "" (memory 0))
+
+    // Defined memories: 100 accepted; 101 refused at the memory section's count (offset 11).
+    try T.accepted(try T.module(a, &.{.{ 5, try T.vec(a, L.memories, &mem) }}));
+    const m101 = try T.vec(a, L.memories + 1, &mem);
+    const d101 = try T.module(a, &.{.{ 5, m101 }});
+    try words(d101, error.TooManyMemories, at(d101, m101, 0), mem_words);
+    // Imports count: 100 imported accepted; the 101st IMPORTED memory is refused at its import entry.
+    try T.accepted(try T.module(a, &.{.{ 2, try T.vec(a, L.memories, &imp) }}));
+    const imps101 = try T.vec(a, L.memories + 1, &imp);
+    const mi101 = try T.module(a, &.{.{ 2, imps101 }});
+    try words(mi101, error.TooManyMemories, at(mi101, imps101, 1 + 100 * imp.len), mem_words);
+    // 100 imported + 1 defined, and 1 imported + 100 defined: refused at the memory count.
+    const one = try T.vec(a, 1, &mem);
+    const mix1 = try T.module(a, &.{ .{ 2, try T.vec(a, L.memories, &imp) }, .{ 5, one } });
+    try words(mix1, error.TooManyMemories, at(mix1, one, 0), mem_words);
+    const hundred = try T.vec(a, L.memories, &mem);
+    const mix2 = try T.module(a, &.{ .{ 2, try T.vec(a, 1, &imp) }, .{ 5, hundred } });
+    try words(mix2, error.TooManyMemories, at(mix2, hundred, 0), mem_words);
+
+    // Subtype depth: `(sub (struct))` then `(sub $t(i-1) (struct))` — depth = the type's index.
+    const chain = struct {
+        fn f(al: std.mem.Allocator, n: usize, rec: bool) ![]u8 {
+            var p: std.ArrayList(u8) = .empty;
+            if (rec) try p.appendSlice(al, &.{ 0x01, 0x4e }) else try p.append(al, @intCast(n));
+            if (rec) try p.append(al, @intCast(n));
+            try p.appendSlice(al, &.{ 0x50, 0x00, 0x5f, 0x00 });
+            for (1..n) |i| try p.appendSlice(al, &.{ 0x50, 0x01, @intCast(i - 1), 0x5f, 0x00 });
+            return p.toOwnedSlice(al);
+        }
+    }.f;
+    // 64 types: depths 0..63 — accepted, alone and in one rec group.
+    try T.accepted(try T.module(a, &.{.{ 1, try chain(a, L.subtype_depth + 1, false) }}));
+    try T.accepted(try T.module(a, &.{.{ 1, try chain(a, L.subtype_depth + 1, true) }}));
+    // 65 types: the last has depth 64 — refused at ITS entry when it stands alone...
+    const p65 = try chain(a, L.subtype_depth + 2, false);
+    const t65 = try T.module(a, &.{.{ 1, p65 }});
+    const depth_words = "sub type hierarchy too deep: found depth 64, cannot exceed depth 63";
+    try words(t65, error.SubtypeTooDeep, at(t65, p65, 1 + 4 + 63 * 5), depth_words);
+    // ...and at the REC GROUP's `0x4e` when it is a member of one (wasm-tools validates per group).
+    const r65 = try chain(a, L.subtype_depth + 2, true);
+    const tr65 = try T.module(a, &.{.{ 1, r65 }});
+    try words(tr65, error.SubtypeTooDeep, at(tr65, r65, 1), depth_words);
+}
+
+test "review below-floor items: supertype faults, a deferred pre-scan refusal, the 101st memory's own fault, a cut-off LEB" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const T = limit_test;
+    const Case = struct { []const u8, anyerror, usize, []const u8 };
+    const check = struct {
+        fn f(c: Case) !void {
+            var diag: Diagnostic = .{};
+            try std.testing.expectError(c[1], decodeDiag(std.testing.allocator, c[0], &diag));
+            try std.testing.expectEqual(c[2], diag.offset);
+            var buf: [160]u8 = undefined;
+            try std.testing.expectEqualStrings(c[3], diag.words(c[1], c[0], &buf));
+        }
+    }.f;
+    const sub0 = [_]u8{ 0x50, 0x00, 0x5f, 0x00 }; // (sub (struct)) — non-final
+    const fin0 = [_]u8{ 0x4f, 0x00, 0x5f, 0x00 }; // (sub final (struct))
+    const of0 = [_]u8{ 0x50, 0x01, 0x00, 0x5f, 0x00 }; // (sub $0 (struct))
+    // Every offset below is wasm-tools 1.263's (measured). The type section's payload starts at 10.
+    const cases = [_]Case{
+        // Two supertypes: named at the ENTRY (11 + 8 = 19), after it parses.
+        .{ try T.module(a, &.{.{ 1, &([_]u8{0x03} ++ sub0 ++ sub0 ++ [_]u8{ 0x50, 0x02, 0x00, 0x01, 0x5f, 0x00 }) }}), error.MultipleSupertypes, 19, "multiple supertypes" },
+        // A forward / self supertype: at the entry (11), not at the index byte.
+        .{ try T.module(a, &.{.{ 1, &([_]u8{0x02} ++ of0 ++ sub0) }}), error.SupertypeNotBefore, 11, "supertypes must be defined before subtypes" },
+        // ...and inside a rec group: at the group's `0x4e` (11).
+        .{ try T.module(a, &.{.{ 1, &([_]u8{ 0x01, 0x4e, 0x02 } ++ [_]u8{ 0x50, 0x01, 0x01, 0x5f, 0x00 } ++ sub0) }}), error.SupertypeNotBefore, 11, "supertypes must be defined before subtypes" },
+        // A final supertype: refused at DECODE (it was a validation `InvalidSubtype`), at the sub's entry (15).
+        .{ try T.module(a, &.{.{ 1, &([_]u8{0x02} ++ fin0 ++ of0) }}), error.FinalSupertype, 15, "sub type cannot have a final super type" },
+        // A malformed LATER entry waits: the bad supertype of type 0 is named first (wasm-tools reads group by group).
+        .{ try T.module(a, &.{.{ 1, &([_]u8{0x02} ++ of0 ++ [_]u8{ 0x50, 0x00, 0x99 }) }}), error.SupertypeNotBefore, 11, "supertypes must be defined before subtypes" },
+        // A memory count whose LEB is cut off by the section's end: named at the MISSING byte (11).
+        .{ &(types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00, 0x05, 0x01, 0x80 }), error.UnexpectedEof, 11, "unexpected end-of-file" },
+    };
+    for (cases) |c| try check(c);
+
+    // The 101st imported memory with an invalid TYPE: its fault is named, at its entry, before the count.
+    const imp = [_]u8{ 0x01, 'm', 0x00, 0x02, 0x00, 0x00 };
+    const tails = [_]struct { []const u8, []const u8 }{
+        .{ &.{ 0x01, 0x05, 0x01 }, "size minimum must not be greater than maximum" },
+        .{ &.{ 0x00, 0x81, 0x80, 0x04 }, "memory size must be at most 0x10000 65536-byte pages" }, // min 65,537
+        .{ &.{ 0x02, 0x00 }, "shared memory must have maximum size" },
+        .{ &.{ 0x08, 0x00, 0x03 }, "invalid custom page size" },
+    };
+    for (tails) |tl| {
+        var body: std.ArrayList(u8) = .empty;
+        try body.append(a, 101);
+        for (0..100) |_| try body.appendSlice(a, &imp);
+        try body.appendSlice(a, &.{ 0x01, 'm', 0x00, 0x02 });
+        try body.appendSlice(a, tl[0]);
+        const m = try T.module(a, &.{.{ 2, body.items }});
+        try check(.{ m, error.InvalidMemoryType, m.len - body.items.len + 1 + 100 * imp.len, tl[1] });
+    }
+
+    // A DEFINED memory's invalid type: refused at decode, at its entry (the second memory, at 13).
+    try check(.{ try T.module(a, &.{.{ 5, &.{ 0x02, 0x00, 0x00, 0x01, 0x05, 0x01 } }}), error.InvalidMemoryType, 13, "size minimum must not be greater than maximum" });
+    // Memory limits are u64 whatever the index type: a 32-bit memory's `0` in 6 bytes is accepted
+    // (it was a u32 LEB refusal), and 2^32 pages is named at the page ceiling, at the entry (11).
+    try T.accepted(try T.module(a, &.{.{ 5, &.{ 0x01, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00 } }}));
+    try check(.{ try T.module(a, &.{.{ 5, &.{ 0x01, 0x00, 0x80, 0x80, 0x80, 0x80, 0x10 } }}), error.InvalidMemoryType, 11, "memory size must be at most 0x10000 65536-byte pages" });
+
+    // TABLES, the same (round-6 basic re-review): limits are u64, so a 32-bit table's `0` in 6 bytes
+    // is accepted; 2^32 entries is named at the ceiling, and min > max at the entry (14 for the 2nd).
+    try T.accepted(try T.module(a, &.{.{ 4, &.{ 0x01, 0x70, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00 } }}));
+    try check(.{ try T.module(a, &.{.{ 4, &.{ 0x01, 0x70, 0x00, 0x80, 0x80, 0x80, 0x80, 0x10 } }}), error.InvalidTableType, 11, "table size must be at most 0xffffffff entries" });
+    try check(.{ try T.module(a, &.{.{ 4, &.{ 0x02, 0x70, 0x00, 0x00, 0x70, 0x01, 0x05, 0x01 } }}), error.InvalidTableType, 14, "size minimum must not be greater than maximum" });
+}
+
+test "review 2026-12-02 round-6 items: rec-group order, limits' flag byte, heap types, vectors, the code section, unknown types" {
+    const Case = struct { []const u8, anyerror, usize, []const u8 };
+    const check = struct {
+        fn f(c: Case) !void {
+            var diag: Diagnostic = .{};
+            errdefer std.debug.print("case at {d}: {s}\n", .{ c[2], c[3] });
+            try std.testing.expectError(c[1], decodeDiag(std.testing.allocator, c[0], &diag));
+            try std.testing.expectEqual(c[2], diag.offset);
+            var buf: [160]u8 = undefined;
+            try std.testing.expectEqualStrings(c[3], diag.words(c[1], c[0], &buf));
+        }
+    }.f;
+    const m = struct {
+        fn f(comptime b: []const u8) []const u8 {
+            return &(types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++ b[0..b.len].*);
+        }
+    }.f;
+    // `() -> ()`, one function of it: the head of every code-section shape (the code section is at 18).
+    const fn1 = [_]u8{ 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00 };
+    const unk9 = "unknown type 9: type index out of bounds";
+    // Every error's offset and words below are wasm-tools 1.263's (`validate -f all`), measured on these bytes.
+    const cases = [_]Case{
+        // Rec groups, judged in wasm-tools' order. Pass 1, group-wide: two supertypes in member 2 come
+        // before member 1's not-prior supertype — named at the group's `0x4e` (11).
+        .{ m(&[_]u8{ 0x01, 0x12, 0x01, 0x4e, 0x03, 0x50, 0x00, 0x5f, 0x00, 0x50, 0x01, 0x09, 0x5f, 0x00, 0x50, 0x02, 0x00, 0x00, 0x5f, 0x00 }), error.MultipleSupertypes, 11, "multiple supertypes" },
+        // Pass 2, per member: a not-prior supertype before the same member's unknown field type...
+        .{ m(&[_]u8{ 0x01, 0x0b, 0x01, 0x4e, 0x01, 0x50, 0x01, 0x07, 0x5f, 0x01, 0x64, 0x09, 0x00 }), error.SupertypeNotBefore, 11, "supertypes must be defined before subtypes" },
+        // ...but member 0's unknown type before member 1's not-prior supertype.
+        .{ m(&[_]u8{ 0x01, 0x0f, 0x01, 0x4e, 0x02, 0x50, 0x00, 0x5f, 0x01, 0x64, 0x09, 0x00, 0x50, 0x01, 0x05, 0x5f, 0x00 }), error.IndexOutOfRange, 11, unk9 },
+        // Pass 3, per member: a final supertype (member 1) before a structure mismatch (member 3)...
+        .{ m(&[_]u8{ 0x01, 0x16, 0x01, 0x4e, 0x04, 0x4f, 0x00, 0x5f, 0x00, 0x50, 0x01, 0x00, 0x5f, 0x00, 0x50, 0x00, 0x5f, 0x00, 0x50, 0x01, 0x02, 0x60, 0x00, 0x00 }), error.FinalSupertype, 11, "sub type cannot have a final super type" },
+        // ...and a mismatch (member 1) before a final supertype (member 3): at DECODE, not validation.
+        .{ m(&[_]u8{ 0x01, 0x16, 0x01, 0x4e, 0x04, 0x50, 0x00, 0x5f, 0x00, 0x50, 0x01, 0x00, 0x60, 0x00, 0x00, 0x4f, 0x00, 0x5f, 0x00, 0x50, 0x01, 0x02, 0x5f, 0x00 }), error.SubtypeMismatch, 11, "sub type must match super type" },
+        // A lone type's mismatch (an i64 field over an i32 one): at its entry (17).
+        .{ m(&[_]u8{ 0x01, 0x0e, 0x02, 0x50, 0x00, 0x5f, 0x01, 0x7f, 0x00, 0x50, 0x01, 0x00, 0x5f, 0x01, 0x7e, 0x00 }), error.SubtypeMismatch, 17, "sub type must match super type" },
+        // Six supertypes: refused at their COUNT (16); five parse, then "multiple supertypes" at the entry (15).
+        .{ m(&[_]u8{ 0x01, 0x0f, 0x02, 0x50, 0x00, 0x5f, 0x00, 0x50, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5f, 0x00 }), error.TooManySupertypes, 16, "supertype idxs size is out of bounds" },
+        .{ m(&[_]u8{ 0x01, 0x0e, 0x02, 0x50, 0x00, 0x5f, 0x00, 0x50, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5f, 0x00 }), error.MultipleSupertypes, 15, "multiple supertypes" },
+        // A rec group of 1,000,001 types: refused at its count (12), before anything is read.
+        .{ m(&[_]u8{ 0x01, 0x09, 0x01, 0x4e, 0xc1, 0x84, 0x3d, 0x50, 0x00, 0x5f, 0x00 }), error.RecGroupTooLarge, 12, "rec group types size is out of bounds" },
+        // A field naming a LATER group's type (parsed leniently, judged with its group): at the entry (11).
+        .{ m(&[_]u8{ 0x01, 0x0c, 0x02, 0x50, 0x00, 0x5f, 0x01, 0x64, 0x01, 0x00, 0x50, 0x00, 0x5f, 0x00 }), error.IndexOutOfRange, 11, "unknown type 1: type index out of bounds" },
+
+        // A page size of 2^64: a parse error at the limits' FLAG byte (11; 15 for an import).
+        .{ m(&[_]u8{ 0x05, 0x04, 0x01, 0x08, 0x00, 0x40 }), error.InvalidPageSize, 11, "invalid custom page size" },
+        .{ m(&[_]u8{ 0x02, 0x08, 0x01, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x00, 0x40 }), error.InvalidPageSize, 15, "invalid custom page size" },
+        // A 64-bit memory's limit in 11 bytes: `var_u64`, named at the 10th byte (21).
+        .{ m(&[_]u8{ 0x05, 0x0d, 0x01, 0x04, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00 }), error.LebOverflow64, 21, "invalid var_u64: integer representation too long" },
+        // A heap-type byte that names nothing: "invalid value type" in a field (14), "invalid heap type"
+        // as a table's element type (12), "invalid value type" in a function's locals (25).
+        .{ m(&[_]u8{ 0x01, 0x06, 0x01, 0x5f, 0x01, 0x64, 0x7f, 0x00 }), error.BadHeapType, 14, "invalid value type" },
+        .{ m(&[_]u8{ 0x04, 0x05, 0x01, 0x64, 0x7f, 0x00, 0x00 }), error.BadHeapType, 12, "invalid heap type" },
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x07, 0x01, 0x05, 0x01, 0x01, 0x64, 0x7f, 0x0b })), error.BadHeapType, 25, "invalid value type" },
+        // A bare `0x62` (exact) where a value type stands (13).
+        .{ m(&[_]u8{ 0x01, 0x05, 0x01, 0x5f, 0x01, 0x62, 0x00 }), error.BadValType, 13, "unexpected exact type" },
+        // The type pre-scan judges a field's mutability byte (15; 18 in the second type).
+        .{ m(&[_]u8{ 0x01, 0x05, 0x01, 0x5f, 0x01, 0x7f, 0x02 }), error.MalformedFlag, 15, "malformed mutability byte for field type" },
+        .{ m(&[_]u8{ 0x01, 0x08, 0x02, 0x60, 0x00, 0x00, 0x5f, 0x01, 0x7f, 0x02 }), error.MalformedFlag, 18, "malformed mutability byte for field type" },
+        // ...before a LATER pre-scan fault (six supertypes), in the same rec group (17) and in a later type (15).
+        .{ m(&[_]u8{ 0x01, 0x13, 0x01, 0x4e, 0x03, 0x5f, 0x01, 0x7f, 0x02, 0x50, 0x00, 0x5f, 0x00, 0x50, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5f, 0x00 }), error.MalformedFlag, 17, "malformed mutability byte for field type" },
+        .{ m(&[_]u8{ 0x01, 0x0d, 0x02, 0x5f, 0x01, 0x7f, 0x02, 0x50, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5f, 0x00 }), error.MalformedFlag, 15, "malformed mutability byte for field type" },
+
+        // A vector whose count is past the bytes left is read until an entry finds the end, not refused
+        // at its count: 100 exports with one present (25), 5 types with one (14), 4 local groups with one (26).
+        .{ m(&(fn1 ++ [_]u8{ 0x07, 0x05, 0x64, 0x01, 0x61, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b })), error.UnexpectedEof, 25, "unexpected end-of-file" },
+        .{ m(&[_]u8{ 0x01, 0x04, 0x05, 0x60, 0x00, 0x00 }), error.UnexpectedEof, 14, "unexpected end-of-file" },
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x06, 0x01, 0x04, 0x7f, 0x01, 0x7f, 0x0b })), error.UnexpectedEof, 26, "unexpected end-of-file" },
+
+        // The code section, framed before any body is parsed: a byte after the last entry (24) — also
+        // when a body before it would not decode (25); an entry past the section's end named at its
+        // size, whether more module follows (22) or not (22); a count cut off by the section's end (20).
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x05, 0x01, 0x02, 0x00, 0x0b, 0x00 })), error.SectionSizeMismatch, 24, "trailing bytes at end of section" },
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x06, 0x01, 0x03, 0x00, 0xff, 0x0b, 0x00 })), error.SectionSizeMismatch, 25, "trailing bytes at end of section" },
+        // ...and when a body's LOCALS would be refused at decode (a bad heap type): the trailing byte first (27).
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x08, 0x01, 0x05, 0x01, 0x01, 0x64, 0x7f, 0x0b, 0x00 })), error.SectionSizeMismatch, 27, "trailing bytes at end of section" },
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x04, 0x01, 0x09, 0x00, 0x0b, 0x00, 0x02, 0x01, 0x61 })), error.UnexpectedEof, 22, "unexpected end-of-file" },
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x04, 0x01, 0x09, 0x00, 0x0b })), error.UnexpectedEof, 22, "unexpected end-of-file" },
+        // The entry needs 7 bytes past the section: with exactly 7 after it, it is named at its SIZE (21);
+        // with 6, at its body's start (22).
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x04, 0x01, 0x09, 0x00, 0x0b, 0x00, 0x05, 0x01, 0x61, 0x01, 0x02, 0x03 })), error.UnexpectedEof, 21, "unexpected end-of-file" },
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x04, 0x01, 0x09, 0x00, 0x0b, 0x00, 0x04, 0x01, 0x61, 0x01, 0x02 })), error.UnexpectedEof, 22, "unexpected end-of-file" },
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x01, 0x80, 0x00, 0x02, 0x01, 0x61 })), error.UnexpectedEof, 20, "unexpected end-of-file" },
+
+        // An unknown type outside the type section, with its number: at the ref type's first byte in a
+        // table (11) and a global (11), at a tag's entry (11)...
+        .{ m(&[_]u8{ 0x04, 0x05, 0x01, 0x63, 0x09, 0x00, 0x00 }), error.IndexOutOfRange, 11, unk9 },
+        .{ m(&[_]u8{ 0x06, 0x07, 0x01, 0x63, 0x09, 0x00, 0xd0, 0x6f, 0x0b }), error.IndexOutOfRange, 11, unk9 },
+        .{ m(&[_]u8{ 0x0d, 0x03, 0x01, 0x00, 0x09 }), error.IndexOutOfRange, 11, unk9 },
+        // ...and at the local GROUP's first byte in a function's locals: the first group (23), the second
+        // (25), a 2-byte count (23), a non-null ref (23), a 2-byte index (23).
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x07, 0x01, 0x05, 0x01, 0x01, 0x63, 0x09, 0x0b })), error.IndexOutOfRange, 23, unk9 },
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x09, 0x01, 0x07, 0x02, 0x01, 0x7f, 0x01, 0x63, 0x09, 0x0b })), error.IndexOutOfRange, 25, unk9 },
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x08, 0x01, 0x06, 0x01, 0xc8, 0x01, 0x63, 0x09, 0x0b })), error.IndexOutOfRange, 23, unk9 },
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x07, 0x01, 0x05, 0x01, 0x01, 0x64, 0x09, 0x0b })), error.IndexOutOfRange, 23, unk9 },
+        .{ m(&(fn1 ++ [_]u8{ 0x0a, 0x08, 0x01, 0x06, 0x01, 0x01, 0x63, 0x80, 0x01, 0x0b })), error.IndexOutOfRange, 23, "unknown type 128: type index out of bounds" },
+    };
+    for (cases) |c| try check(c);
+
+    // Accepted: a field naming a LATER member of its own group, and a page size of 2^63 is refused only
+    // as a memory TYPE (at decode, the same words), not as a parse error.
+    var ok = try decode(std.testing.allocator, m(&[_]u8{ 0x01, 0x0e, 0x01, 0x4e, 0x02, 0x50, 0x00, 0x5f, 0x01, 0x64, 0x01, 0x00, 0x50, 0x00, 0x5f, 0x00 }));
+    ok.deinit();
+    try check(.{ m(&[_]u8{ 0x05, 0x04, 0x01, 0x08, 0x00, 0x3f }), error.InvalidMemoryType, 11, "invalid custom page size" });
 }
 
 test "C50: the per-item limits are refused one past, and accepted at, their limit" {

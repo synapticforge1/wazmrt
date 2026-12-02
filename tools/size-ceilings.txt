@@ -1297,6 +1297,30 @@
 # assembler), HARD-6's UTF-8 check of `.wat` / `.wast` source, HARD-2's elemkind refusal and its words,
 # HARD-5's same-file check in `wazmrt wat -o`, and one line of `--help`. The lib keeps measured − 22.
 
-wazmrt.exe  1064960
-wazmrt.lib  1110160
-wazmrt.dll  956416
+# 2026-12-02 — **contract v46** (letter C62, agreed by wasmrt; owner: "start and include in this release"):
+# 100 memories and subtype depth 63, refused at decode. **exe +0, lib +600, dll +1,024**, measured in this
+# directory with `zig build size -Doptimize=small`. What bought the bytes: the two refusals (the import
+# entry, the memory count, the per-type depth list and its check) and their two messages. The lib keeps
+# measured − 22.
+
+# 2026-12-02 — **the v46 re-review's below-floor items** (owner: "fix the below the floor items"):
+# supertype faults judged per rec group in wasm-tools' order and words, a deferred type pre-scan
+# refusal, every memory type judged at decode (`MemoryType.fault`, now one definition), memory limits
+# read as u64, and a cut-off LEB named at its missing byte. **exe +3,072, lib +2,826, dll +1,536**,
+# measured in this directory with `zig build size -Doptimize=small`. What bought the bytes: five new
+# refusal messages (one formatted), `checkGroup`, `refuseMemoryFault`, `MemoryType.fault` / `maxPages`,
+# and the pre-scan's deferral. The lib keeps measured − 22.
+
+# 2026-12-02 — **BF-6, BF-7 and the round-6 hardening items** (owner: "yes fix first"): page counts past
+# 2^31 as i32 bits, table limits read as u64 with `TableType.fault` at decode, the rec-group passes in
+# wasm-tools' order (structure mismatch at decode, `canonGroup`, lenient type refs), page-size and var_u64
+# refusals at their bytes, "invalid heap type" / "unexpected exact type", vectors read to their end,
+# the code section's frame-first pass, unknown types named with their number (decode and `FailureSite`),
+# and an unknown local type at its group. **exe +5,120, lib +7,450, dll +5,632**, measured in this
+# directory with `zig build size -Doptimize=small`. What bought the bytes: those refusals' words (several
+# formatted), the code section's frame list, the per-group checks and the per-site offset marks. The lib
+# keeps measured − 22.
+
+wazmrt.exe  1073152
+wazmrt.lib  1121036
+wazmrt.dll  964608

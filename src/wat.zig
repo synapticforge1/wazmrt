@@ -7281,7 +7281,7 @@ test "GC declared subtyping: (sub $base ...) drives ref.test / ref.cast" {
     // emits the sub form, so the decoder records the supertype and casts walk it.
     const src =
         \\(module
-        \\  (type $base (struct (field i32)))
+        \\  (type $base (sub (struct (field i32))))
         \\  (type $sub (sub $base (struct (field i32) (field i32))))
         \\  (func (export "sub_is_base") (result i32)
         \\    (ref.test (ref $base) (struct.new $sub (i32.const 1) (i32.const 2))))
@@ -7885,14 +7885,11 @@ test "a (memory …) field may not carry unconsumed trailing forms" {
     // A non-power-of-two has no log2 encoding, so it is MALFORMED text and dies here...
     try std.testing.expectError(error.InvalidPageSize, assemble(a, "(module (memory 0 (pagesize 3)))"));
     try std.testing.expectError(error.InvalidPageSize, assemble(a, "(module (memory 0 (pagesize 0)))"));
-    // ...whereas an encodable-but-illegal size assembles and is rejected by the VALIDATOR. Two
-    // different stages, asserted separately by the spec suite, so the assembler must not
-    // short-circuit the second: `(pagesize 2)` is a well-formed module that is invalid.
-    {
-        var m = try Module.decode(a, try assemble(a, "(module (memory 0 (pagesize 2)))"));
-        defer m.deinit();
-        try std.testing.expectError(error.InvalidPageSize, validate(a, &m));
-    }
+    // ...whereas an encodable-but-illegal size ASSEMBLES (the assembler must not short-circuit:
+    // `(pagesize 2)` is a well-formed module that is invalid), and the binary is refused when its
+    // memory type is judged — at decode since review 2026-12-02, at the entry, in wasm-tools'
+    // words ("invalid custom page size"); it was the validator's `InvalidPageSize`.
+    try std.testing.expectError(error.InvalidMemoryType, Module.decode(a, try assemble(a, "(module (memory 0 (pagesize 2)))")));
 
     // The hole was lists specifically — a trailing ATOM already failed, because
     // `parseU64` chokes on it. Anything unrecognised must now be refused.
@@ -8362,10 +8359,13 @@ test "a declared supertype must actually be one" {
     // We recorded `supertypes[i]` and never checked it, so any type could be
     // declared the supertype of any other — and `isSubtype` then agreed, which
     // makes `ref.cast` succeed on a value that does not have the target type.
+    // Final: a bare composite type is `sub final`, so it is closed — refused at DECODE now, where
+    // wasm-tools refuses it ("sub type cannot have a final super type"; review below-floor items).
     for ([_][]const u8{
-        // Final: a bare composite type is `sub final`, so it is closed.
         "(module (type $t (func)) (type $s (sub $t (func))))",
         "(module (type $t (struct)) (type $s (sub $t (struct))))",
+    }) |src| try std.testing.expectError(error.FinalSupertype, Module.decode(a, try assemble(a, src)));
+    for ([_][]const u8{
         // Kind mismatch.
         "(module (type $f (sub (func (param i32)))) (type $s (sub $f (struct))))",
         // Array element type must match.
@@ -8378,8 +8378,8 @@ test "a declared supertype must actually be one" {
         "(module (type $s (sub (struct (field i32)))) (type $t (sub $s (struct (field i64)))))",
         "(module (type $s (sub (struct (field i32) (field i32)))) (type $t (sub $s (struct (field i32)))))",
     }) |src| {
-        var m = try Module.decode(a, try assemble(a, src));
-        try std.testing.expectError(error.InvalidSubtype, validate(a, &m));
+        // At DECODE now, with the rec group, as wasm-tools ("sub type must match super type").
+        try std.testing.expectError(error.SubtypeMismatch, Module.decode(a, try assemble(a, src)));
     }
 
     // ...and the legitimate extensions must still validate.
@@ -9303,11 +9303,9 @@ test "D2 validation: `descriptor` is one-directional in subtyping, `describes` i
         \\  (type $B.desc (sub $A.desc (describes $B) (struct)))))
         ,
     };
-    for (rejected) |src| {
-        var m = try Module.decode(a, try assemble(a, src));
-        defer m.deinit();
-        try std.testing.expectError(error.InvalidSubtype, validate(a, &m));
-    }
+    // Refused at DECODE with their rec group since review 2026-12-02, each in wasm-tools' words
+    // (`validate.subtypeFault`); they were validation `InvalidSubtype`s.
+    for (rejected) |src| try std.testing.expectError(error.SubtypeMismatch, Module.decode(a, try assemble(a, src)));
 }
 
 test "D2 soundness: a described type cannot be allocated without its descriptor" {

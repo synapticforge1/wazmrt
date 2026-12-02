@@ -1,36 +1,41 @@
 # STATE: wazmrt
 
-Updated: 2026-12-01, at the end of the session
+Updated: 2026-12-02, at the owner's "commit and push"
 
 ## Version
 - Released: 5.0.1 on 2026-11-12 (the first release made by CI)
-- Unreleased on `main` (pushed): C58, H47 1–2, C50 item 3, the `atomic.fence` refusal, the H37 review fixes
+- Unreleased on `main` (pushed): C58, H47 1–2, C50 item 3, the `atomic.fence` refusal, the H37 review fixes,
+  contract v46 (100 memories, subtype depth 63), the v46 re-review's below-floor and round-6 items
 - The next release is at least MINOR (surface gate +3 −0); README has its "next (unreleased)" rows
-- Working branch: `main` · `review-2026-12-01` merged `--no-ff` on 2026-12-01 (owner: "merge to main") · Zig 0.17.1
+- Working branch: `main` · Zig 0.17.1
 
 ## Now
-- Contract v42–v45 written by wazmrt (the pen) and pushed; ⏳ PENDING MIRROR in wasmrt's copy.
+- Contract v42–v46 written by wazmrt (the pen) and pushed; ⏳ PENDING MIRROR in wasmrt's copy (v46: §3.7b,
+  agreed by wasmrt in letter C62 — the owner directs wasmrt's edit).
 - C50 item 3 DONE: stages A–C committed (words 95% / offsets 89% vs wasm-tools; verdicts 0 apart).
 - H38 migration: steps 1–3 done (this file, the router `INDEX.md`, root `CLAUDE.md`); 4–7 open.
 - The project drive is on the test machines for the platform checks (`../workspace/cmem/machine-setup.md`).
-- CI passed on `bf0b28e`, `c7fdd2e` and `43bf1db` (GitHub check-runs, read 2026-12-01).
+- CI GREEN on `935f03b` (the HARD-1 test-race fix); not yet read on the 2026-12-02 commit.
 
 ## Review
 - Run for: everything since 5.0.1, `v5.0.1..a0dec9b` — H37's standard (owner, 2026-12-01: "review")
-- Position: first review + 4 re-review rounds DONE; round 4 EMPTY in all five classes; fixes merged to `main`
+- Position: v46 + the below-floor + round-6 items committed and pushed 2026-12-02 (owner: "commit and push")
+  WITHOUT their re-review round — tests for every rule, 22/22 mutants (`review-mutants/mutants-r15-round6-items.json`)
 - Release tooling REHEARSED locally (2026-12-02: fresh clone, bump.ts minor, push.ts --dry-run, CI's is-release /
   tag / release commands against a stand-in API; five bad entries refused before any tag) — passed
-- CI RED on `b426b9d`, `d264eb4`, `4c156ba`: only "Release-tool self-tests" (log needs sign-in; unit suite skipped
-  behind it). Likely the HARD-1 timeout test's race (child file at 3 s vs a slow cold kill); test rewritten
-- Open issues (`review-issues.md`, gitignored): HARD-3, HARD-4 only (held for wasmrt, letter C62)
-- Platforms passed: Windows x64, full suite with every fix (2026-12-01; `size`: lib +22, the documented path gap HEAD shows too); the rest of the matrix next
+- Open issues (`review-issues.md`, gitignored): none held; known difference left: body-validation words
+  (`UndefinedFunc` etc.)
+- Platforms passed: Windows x64, full suite 2026-12-02 (`test` 905/905, conformance 0 regressed; `size`: lib +22,
+  the documented path gap); the rest of the matrix next
 
 ## Next
-1. The H37 review: the full suite on the other platforms of the tier-3 matrix (test machines); then it is complete.
-2. H37 (a), (f): `review-process.md` slots and `platforms.md`; Owner commands with the seven review words.
-3. Read CI's check-runs on the test-fix commit; green confirms the race, red means read the log (signed in).
-4. H37 (d), (e) — the release script runs the review set; the test steps leave CI — then the release.
-5. H38 steps 4–7 (before contract v46: move old change-log entries down; wasmrt mirrors it).
+1. The re-review round of the v46 / below-floor / round-6 changes, a new agent per class (`review-issues.md`).
+2. Read CI's check-runs on the 2026-12-02 commit.
+3. The H37 review: the full suite on the other platforms of the tier-3 matrix (test machines); then it is complete.
+4. H37 (a), (f): `review-process.md` slots and `platforms.md`; Owner commands with the seven review words.
+5. H37 (d), (e) — the release script runs the review set; the test steps leave CI — then the release.
+6. H38 steps 4–7 (move old change-log entries down; wasmrt mirrors it).
+7. The workspace's C62 letter and its index line need a workspace commit (the workspace's own word).
 
 ## Waiting on owner
 - Dropping CI's test steps (H37 e); the next release's level and word.
@@ -40,4 +45,4 @@ Updated: 2026-12-01, at the end of the session
 ## Read next
 - [open-work.md](open-work.md): every open item, with its record (§ 2026-12-01 for today's letters)
 - [working-rules.md](working-rules.md): before the first commit or command
-- [interop.md](interop.md): before a CLI or security change (v45; its parts list)
+- [interop.md](interop.md): before a CLI or security change (v46; its parts list)

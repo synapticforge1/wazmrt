@@ -1146,10 +1146,12 @@ pub const max_try_table_catches: usize = 10_000;
 /// 3=catch_all_ref), a tag index for the non-`all` kinds, then a label index.
 fn readTryTable(r: *Reader, a: std.mem.Allocator) (DecodeError || std.mem.Allocator.Error)!Imm {
     const bt = try readBlockType(r);
-    const n = try r.readVecLen();
+    const n = try r.readVarU32(); // entries run until one finds the data's end (`Reader.vecCap`)
     if (n > max_try_table_catches) return error.TooManyCatches; // C50 item 2, before the alloc
-    const catches = try a.alloc(Catch, n);
-    for (catches) |*c| {
+    const catches = try a.alloc(Catch, r.vecCap(n));
+    for (0..n) |vi| {
+        if (vi == catches.len) return r.eofHere();
+        const c = &catches[vi];
         const kind: CatchKind = switch (try r.readByte()) {
             0x00 => .catch_,
             0x01 => .catch_ref,
@@ -1229,7 +1231,9 @@ fn heapTypeFromCode(v: i64) DecodeError!HeapType {
         // `ref_null.wast` tests and which folding erases. The same correction
         // applies to `nofunc`/`noextern` below.
         -0x0c => .noexn,
-        else => error.UnsupportedOpcode,
+        // A code that names no heap type: wasm-tools' "invalid heap type" (review 2026-12-02; it was
+        // `UnsupportedOpcode`, worded "illegal opcode").
+        else => error.BadHeapType,
     };
 }
 
@@ -1436,9 +1440,12 @@ fn decodeBodyImpl(
             .block_type => .{ .block_type = try readBlockType(&r) },
             .label => .{ .label = try r.readVarU32() },
             .br_table => blk: {
-                const n = try r.readVecLen();
-                const labels = try a.alloc(u32, n);
-                for (labels) |*l| l.* = try r.readVarU32();
+                const n = try r.readVarU32(); // entries run until one finds the data's end
+                const labels = try a.alloc(u32, r.vecCap(n));
+                for (0..n) |vi| {
+                    if (vi == labels.len) return r.eofHere();
+                    labels[vi] = try r.readVarU32();
+                }
                 break :blk .{ .br_table = .{ .labels = labels, .default = try r.readVarU32() } };
             },
             .func => .{ .func = try r.readVarU32() },
@@ -1469,9 +1476,11 @@ fn decodeBodyImpl(
             .f32c => .{ .f32 = try r.readF32Bits() },
             .f64c => .{ .f64 = try r.readF64Bits() },
             .select_types => blk: {
-                const n = try r.readVecLen();
-                const tys = try a.alloc(SelectType, n);
-                for (tys) |*t| {
+                const n = try r.readVarU32(); // entries run until one finds the data's end
+                const tys = try a.alloc(SelectType, r.vecCap(n));
+                for (0..n) |vi| {
+                    if (vi == tys.len) return r.eofHere();
+                    const t = &tys[vi];
                     // ⚠️ **The MULTI-BYTE valtypes first, exactly as `readBlockType` does.**
                     // `(ref null ht)` = `0x63 ht` and `(ref ht)` = `0x64 ht`; reading one byte and
                     // stopping left the heap type in the stream and answered `UnsupportedOpcode`

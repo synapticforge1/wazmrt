@@ -52,7 +52,13 @@ pub fn readByte(self: *Reader) types.DecodeError!u8 {
 /// `readByte` without moving `mark`: the LEB128 readers' inner loop, so a refusal names the
 /// encoding's FIRST byte, not its last.
 fn nextByte(self: *Reader) types.DecodeError!u8 {
-    if (self.pos >= self.bytes.len) return error.UnexpectedEof;
+    // A LEB cut off by the end of its data names the byte it was MISSING, where wasm-tools names
+    // it (review below-floor items, 2026-12-02: a memory count `0x80` at a section's end was named
+    // at the count, one byte early). Other refusals keep naming the encoding's first byte.
+    if (self.pos >= self.bytes.len) {
+        self.mark = self.pos;
+        return error.UnexpectedEof;
+    }
     defer self.pos += 1;
     return self.bytes[self.pos];
 }
@@ -71,6 +77,21 @@ pub fn readBytes(self: *Reader, n: usize) types.DecodeError![]const u8 {
     const slice = self.bytes[self.pos .. self.pos + n];
     self.pos += n;
     return slice;
+}
+
+/// How many entries of a `vec(…)` of `count` to ALLOCATE: never more than the bytes that remain,
+/// since every entry takes at least one — so an untrusted count cannot force a large allocation —
+/// while the entries are still READ one by one until one finds the data's end, where wasm-tools
+/// names it (review 2026-12-02: `readVecLen` refused such a count at the count itself). A caller
+/// that reaches index `vecCap(count)` has used every byte: `eofHere` is that entry's refusal.
+pub fn vecCap(self: *const Reader, count: u64) usize {
+    return @intCast(@min(count, self.remaining()));
+}
+
+/// The end-of-data refusal, named at the current position (where the next entry would begin).
+pub fn eofHere(self: *Reader) types.DecodeError {
+    self.mark = self.pos;
+    return error.UnexpectedEof;
 }
 
 /// Read a `vec(…)` length and reject one larger than the bytes that remain:
@@ -120,8 +141,13 @@ pub fn readVarU64(self: *Reader) types.DecodeError!u64 {
     while (true) {
         const byte = try self.nextByte();
         if (shift == 63) {
-            // 10th byte: only 1 value bit fits, and there must be no 11th byte.
-            if (byte >> 1 != 0) return error.LebOverflow;
+            // 10th byte: only 1 value bit fits, and there must be no 11th byte. Refused AT the 10th
+            // byte, in u64's own words (review 2026-12-02: wasm-tools names "var_u64" there; it was
+            // `LebOverflow`, worded var_u32, at the encoding's first byte).
+            if (byte >> 1 != 0) {
+                self.mark = self.pos - 1;
+                return error.LebOverflow64;
+            }
             return result | (@as(u64, byte & 0x01) << 63);
         }
         result |= @as(u64, byte & 0x7f) << @intCast(shift);

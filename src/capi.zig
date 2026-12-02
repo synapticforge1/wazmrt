@@ -861,7 +861,7 @@ fn diagnose(err: anyerror, site: root.FailureSite) ?*Error {
         // A body that did not decode is a DECODE refusal, worded as one (C50 item 3, stage B).
         var wbuf: [64]u8 = undefined;
         if (site.decodeWords(err, &wbuf)) |w| return errorf("decode failed at offset {d}: {s}", .{ off, w });
-        const reason = site.controlWords(err) orelse @errorName(err); // C50 stage C: wasmtime's words
+        const reason = site.words(err, &wbuf) orelse @errorName(err); // wasmtime's words where known
         if (site.func_index) |fi| {
             return errorf("Invalid input WebAssembly code at offset {d} (function {d}): {s}", .{ off, fi, reason });
         }
@@ -869,7 +869,8 @@ fn diagnose(err: anyerror, site: root.FailureSite) ?*Error {
     }
     // No offset: still wasmtime's words where there are some, as in the branches above (review:
     // this one alone printed the bare error name).
-    return errorf("invalid module: {s}", .{site.controlWords(err) orelse @errorName(err)});
+    var nbuf: [96]u8 = undefined;
+    return errorf("invalid module: {s}", .{site.words(err, &nbuf) orelse @errorName(err)});
 }
 
 /// Would `wazmrt_module_new` succeed? No allocation survives, no module is produced.
