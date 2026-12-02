@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Ctx, LAGGING, call, isRelease, peel, release, releaseNotes, rootVersion, tag } from "./github.ts";
+import { type Ctx, LAGGING, SUMMARY_MAX, call, isRelease, minimumZig, peel, release, releaseNotes, rootVersion, tag } from "./github.ts";
 
 const SHA = "a".repeat(40);
 const REPO_ROOT = join(import.meta.dir, "..", ".."); // the CLI reads src/root.zig from its cwd
@@ -531,7 +531,34 @@ describe("lagging reads, timeouts and exact matches (round 8)", () => {
   test("a page that came back a DRAFT: the read-back says the page was created and why it is not seen (round 11)", async () => {
     const m = mock({ refs: { [TAG]: { type: "commit", sha: SHA } }, draftOnCreate: true });
     expect(await release(m.ctx(), TAG, "notes")).toBe(1);
-    expect(m.lines.join("\n")).toContain("a page made as a DRAFT is invisible to this lookup");
+    expect(m.lines.join("\n")).toContain("gave HTTP 404 (the listing shows it as a DRAFT)");
+  });
+  test("the page job's FIRST read of the tag is retried while GitHub lags, not read as 'does not exist' (review R12-B2)", async () => {
+    const m = mock({ refs: { [TAG]: { type: "commit", sha: SHA } }, lag: { [`/git/ref/tags/${TAG}`]: 2 } });
+    expect(await release(m.ctx(), TAG, "notes")).toBe(0);
+    const out = m.lines.join("\n");
+    expect(out).toContain("read again");
+    expect(out).not.toContain("does not exist");
+    expect(m.writes).toContain("POST /releases");
+  });
+  test("...and a tag that stays absent past the retries is still 'does not exist', with no page made (review R12-B2)", async () => {
+    const m = mock({});
+    expect(await release(m.ctx(), TAG, "notes")).toBe(1);
+    expect(m.lines.join("\n")).toContain(`tag ${TAG} does not exist`);
+    expect(m.writes).toEqual([]);
+  });
+  // A 404 does not prove a draft: the read-back asks the listing and says what it found (review R12-B8).
+  test("a read-back 404 for a PUBLISHED page (a lag past the retries) is not called a draft (review R12-B8)", async () => {
+    const m = mock({ refs: { [TAG]: { type: "commit", sha: SHA } }, lag: { [`/releases/tags/${TAG}`]: 99 } });
+    expect(await release(m.ctx(), TAG, "notes")).toBe(1);
+    const out = m.lines.join("\n");
+    expect(out).toContain("gave HTTP 404 (the listing shows it published)");
+    expect(out).not.toContain("DRAFT");
+  });
+  test("a read-back 404 for a page the listing does not show either says so (review R12-B8)", async () => {
+    const m = mock({ refs: { [TAG]: { type: "commit", sha: SHA } }, lag: { [`/releases/tags/${TAG}`]: 99 }, listJson: [] });
+    expect(await release(m.ctx(), TAG, "notes")).toBe(1);
+    expect(m.lines.join("\n")).toContain("gave HTTP 404 (the listing does not show it either)");
   });
   test("a 500 EXACTLY counts as a server error after a write (round 12: only 502 and 403 were tried)", async () => {
     const m = mock({ refs: { [TAG]: { type: "commit", sha: SHA } }, failPost: "/releases", failPostStatus: 500 });
@@ -625,6 +652,13 @@ describe("the CLI (main), end to end against a local fake GitHub", () => {
       expect(readFileSync(out, "utf8")).not.toContain("release=");
       // With the entry written, the same commit IS a release.
       writeFileSync(join(dir, "cmem/release.md"), "## Release History\n\n### `9.9.9` — x\n\nNew.\n");
+      // Review R12-B6: the Zig version the page names is read in `checks` too — no manifest version,
+      // no release (the page said "with Zig ? or later"), and still no tag.
+      const noZig = await isReleaseCli(dir, "bump to v9.9.9", out);
+      expect(noZig.code).toBe(1);
+      expect(noZig.stderr).toContain("build.zig.zon");
+      expect(readFileSync(out, "utf8")).not.toContain("release=");
+      writeFileSync(join(dir, "build.zig.zon"), '.{ .name = .wazmrt, .minimum_zig_version = "0.17.1" }\n');
       const ok = await isReleaseCli(dir, "bump to v9.9.9", out);
       expect(`exit ${ok.code}; ${ok.stderr}`).toBe("exit 0; ");
       expect(readFileSync(out, "utf8")).toContain("release=true");
@@ -700,5 +734,39 @@ describe("version and notes", () => {
     expect(() => releaseNotes("### `5.0.0` — x\n\nOld.", "9.9.9", "0.17.1")).toThrow(/no "### `9.9.9`" entry/);
     expect(() => releaseNotes("### `5.0.1` — x\n\n> only a block\n", "5.0.1", "0.17.1")).toThrow(/no summary/);
     expect(() => releaseNotes("### `5.0.10` — x\n\nTen.", "5.0.1", "0.17.1")).toThrow(/no "### `5.0.1`" entry/);
+  });
+  test("releaseNotes: the summary is ONE plain paragraph (review R12-B7)", () => {
+    const at = (body: string) => () => releaseNotes(`### \`5.0.1\` — x\n\n${body}`, "5.0.1", "0.17.1");
+    for (const line of ["- a list item", "* a list item", "+ a list item", "1. a list", "2) a list", "| a | table |", "```", "~~~", "<b>html</b>"]) {
+      expect(at(`Patch.\n${line}\n`)).toThrow(/one plain paragraph/);
+    }
+    expect(at("Patch.\n\nA second paragraph.\n\n> detail\n")).toThrow(/a second paragraph would be left off/);
+    expect(at("Patch.\n\nA second paragraph.\n")).toThrow(/a second paragraph/); // at the end of the file too
+    // Plain text that only CONTAINS the marks is fine; blank lines before the block or heading are fine.
+    expect(at("Patch: a-b, 2.0 * 3, x | y, `<T>`.\n\n\n> detail\n\n### `5.0.0` — y\n\nOld.")()).toStartWith("Patch: a-b, 2.0 * 3, x | y, `<T>`.");
+  });
+  test("releaseNotes refuses an over-long summary before any tag (review R12-B4)", () => {
+    const words = (n: number) => `${"x".repeat(n - 1)}.`;
+    expect(releaseNotes(`### \`5.0.1\`\n\n${words(SUMMARY_MAX)}\n`, "5.0.1", "0.17.1")).toStartWith("x");
+    expect(() => releaseNotes(`### \`5.0.1\`\n\n${words(SUMMARY_MAX + 1)}\n`, "5.0.1", "0.17.1")).toThrow(
+      new RegExp(`${SUMMARY_MAX + 1} characters; the most is ${SUMMARY_MAX}`),
+    );
+  });
+  test("releaseNotes reads a file saved with CRLF line ends (review R12-B5)", () => {
+    const md = "## Release History\r\n\r\n### `5.0.1`\r\n\r\nPatch.\r\nMore.\r\n\r\n> detail\r\n";
+    expect(releaseNotes(md, "5.0.1", "0.17.1")).toStartWith("Patch. More.\n");
+  });
+});
+
+describe("the Zig version on the release page (review R12-B6)", () => {
+  test("is read from build.zig.zon", () => {
+    expect(minimumZig('.{ .name = .wazmrt, .minimum_zig_version = "0.17.1", }')).toBe("0.17.1");
+  });
+  test("is REFUSED when missing or not a version — the page said 'with Zig ? or later'", () => {
+    expect(() => minimumZig(".{ .name = .wazmrt }")).toThrow(/minimum_zig_version must be a version like 0\.17\.1, got none/);
+    expect(() => minimumZig('.{ .minimum_zig_version = "latest" }')).toThrow(/got "latest"/);
+  });
+  test("the repository's own manifest passes", () => {
+    expect(minimumZig(require("node:fs").readFileSync("build.zig.zon", "utf8"))).toMatch(/^\d+\.\d+\.\d+$/);
   });
 });

@@ -455,8 +455,13 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
     // Decode each function body into the instruction IR (opcode.decodeBody).
     var ok: usize = 0;
     for (module.code, 0..) |c, i| {
-        const instrs = wazmrt.opcode.decodeBody(arena, c.body) catch |e| {
-            try out.print("  fn[{d}]: body decode FAILED — {s}\n", .{ i, @errorName(e) });
+        var at_in_body: usize = 0;
+        const instrs = wazmrt.opcode.decodeBodyAt(arena, c.body, &at_in_body) catch |e| {
+            // C50 item 3 (review BASIC-1): wasmtime's words, at the byte in the module.
+            var wbuf: [64]u8 = undefined;
+            const b: ?u8 = if (at_in_body < c.body.len) c.body[at_in_body] else null;
+            const words = wazmrt.FailureSite.bodyDecodeWords(e, b, &wbuf) orelse @errorName(e);
+            try out.print("  fn[{d}]: body decode FAILED at offset {d}: {s}\n", .{ i, c.body_offset + at_in_body, words });
             continue;
         };
         ok += 1;
@@ -569,6 +574,7 @@ fn printHelp(out: *Io.Writer, prog: []const u8) !void {
         \\  --max-table-elems <count>   table-entry ceiling (default 128M; e.g. 1M, 100000)
         \\                              each entry also costs 8 bytes of --max-memory
         \\  --max-gc-bytes <size>       GC-object ceiling in notional bytes (default 256M)
+        \\                              0 is a ceiling of zero (the first allocation traps), not "no limit"
         \\  --max-iterations <count>    stop a guest that never returns (default 1G; 0 = no limit)
         \\                              one iteration = one loop back-edge or one tail call
         \\  --                          end wazmrt flags; the rest is the guest's argv
@@ -666,6 +672,15 @@ fn wasiSplit(a: std.mem.Allocator, sub: []const [:0]const u8) !?WasiSplit {
     return .{ .path = sub[lead], .rest = merged };
 }
 
+/// True when `a` and `b` name one existing file: the same file index (inode) AND the same size and
+/// modification time — `Stat` carries no device, so the index alone could match a file on
+/// another volume. A path that cannot be stat'ed (an output not made yet) is not the same file.
+fn sameFile(io: Io, a: []const u8, b: []const u8) bool {
+    const sa = Io.Dir.cwd().statFile(io, a, .{}) catch return false;
+    const sb = Io.Dir.cwd().statFile(io, b, .{}) catch return false;
+    return sa.inode == sb.inode and sa.size == sb.size and sa.mtime.nanoseconds == sb.mtime.nanoseconds;
+}
+
 /// `wazmrt wat <file.wat> [-o <out.wasm>]` — assemble the text format to a binary.
 ///
 /// 🆕 **The one genuinely NEW capability in Track B-c4** (`interop.md` §2.1: *"wazmrt must grow
@@ -724,6 +739,13 @@ fn watSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
         return exit_failure;
     };
     if (out_path) |dst| {
+        // `-o` naming the source itself would replace the text with the binary and exit 0
+        // (review HARD-5). Compared as FILES, not as spellings: `./x.wat`, `X.WAT` on Windows and a
+        // link all name the same file.
+        if (sameFile(io, src_path, dst)) {
+            try out.print("error: wat: '{s}' is the input file; name a different output\n", .{dst});
+            return exit_failure;
+        }
         Io.Dir.cwd().writeFile(io, .{ .sub_path = dst, .data = bytes }) catch |e| {
             try out.print("error: cannot write '{s}': {s}\n", .{ dst, @errorName(e) });
             return exit_failure;
@@ -2883,4 +2905,35 @@ test "a wazmrt flag written where only the GUEST sees it is REFUSED" {
     try std.testing.expectEqual(@as(usize, 0), (try misplacedWarnings(&.{ "guestarg", "--max-iterations-ish", "--verifyx" })).len);
     // No arguments at all.
     try std.testing.expectEqual(@as(usize, 0), (try misplacedWarnings(&.{})).len);
+}
+
+test "review HARD-5: `wat x.wat -o <x.wat by any spelling>` is refused and the source is kept" {
+    const tio = std.testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const src = "(module (func (export \"f\")))\n";
+    try tmp.dir.writeFile(tio, .{ .sub_path = "x.wat", .data = src });
+    const dir = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const in = try std.fmt.allocPrint(arena, "{s}/x.wat", .{dir});
+    var buf: [512]u8 = undefined;
+    const same = [_][]const u8{ in, try std.fmt.allocPrint(arena, "{s}/./x.wat", .{dir}), try std.fmt.allocPrint(arena, "{s}/../{s}/x.wat", .{ dir, tmp.sub_path }) };
+    for (same) |dst| {
+        var out: Io.Writer = .fixed(&buf);
+        try std.testing.expectEqual(exit_failure, try watSubcommand(arena, tio, &out, &.{ in, "-o", dst }));
+        try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "is the input file") != null);
+        const kept = try tmp.dir.readFileAlloc(tio, "x.wat", arena, .limited(1024));
+        try std.testing.expectEqualStrings(src, kept);
+    }
+    // A different file is written, even one with the same contents (a copy is not the same file).
+    try tmp.dir.writeFile(tio, .{ .sub_path = "copy.wat", .data = src });
+    for ([_][]const u8{ "out.wasm", "copy.wat" }) |name| {
+        var out: Io.Writer = .fixed(&buf);
+        const dst = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir, name });
+        try std.testing.expectEqual(@as(u8, 0), try watSubcommand(arena, tio, &out, &.{ in, "-o", dst }));
+        const wasm = try tmp.dir.readFileAlloc(tio, name, arena, .limited(1024));
+        try std.testing.expect(std.mem.startsWith(u8, wasm, "\x00asm"));
+    }
 }

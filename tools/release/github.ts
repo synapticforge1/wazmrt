@@ -320,7 +320,9 @@ async function existingPage(ctx: Ctx, name: string): Promise<number | undefined>
 
 /** Make the Release page from an existing tag (H32's order). Exit code as for `tag`. */
 export async function release(ctx: Ctx, name: string, body: string): Promise<number> {
-  const at = await peel(ctx, name);
+  // The tag was made by the job before this one, moments ago: a 404 may be GitHub lagging, so it is
+  // read as a read-back is — again, briefly — before "does not exist" is said (review round 12, B2).
+  const at = await peelSettled(ctx, name);
   if (at !== ctx.sha) {
     ctx.log(`REFUSED: tag ${name} ${at === null ? "does not exist" : `peels to ${at}`}; expected ${ctx.sha}`);
     return 1;
@@ -384,7 +386,19 @@ export async function release(ctx: Ctx, name: string, body: string): Promise<num
     return 1;
   }
   if (back.status !== 200 || back.json?.tag_name !== name || back.json?.draft !== false) {
-    const why = back.status === 404 ? "HTTP 404 — a page made as a DRAFT is invisible to this lookup" : `HTTP ${back.status}, tag_name=${back.json?.tag_name}, draft=${back.json?.draft}`;
+    let why = `HTTP ${back.status}, tag_name=${back.json?.tag_name}, draft=${back.json?.draft}`;
+    if (back.status === 404) {
+      // The by-tag lookup does not return drafts, but a 404 does not prove one: ask the listing,
+      // which does, and say what it found rather than guess (review R12-B8).
+      let seen: string;
+      try {
+        const hit = await findRelease(ctx, name);
+        seen = hit === null ? "the listing does not show it either" : hit.draft ? "the listing shows it as a DRAFT" : "the listing shows it published";
+      } catch (err) {
+        seen = `the listing could not be read (${err instanceof Error ? err.message : err})`;
+      }
+      why = `HTTP 404 (${seen})`;
+    }
     ctx.log(`READ-BACK FAILED: ${created}, but reading it back gave ${why}; ${RERUN}`);
     return 1;
   }
@@ -403,19 +417,51 @@ export async function release(ctx: Ctx, name: string, body: string): Promise<num
  * the version has no entry or the entry has no summary paragraph (review round 1, B3): a release
  * whose notes were not written is not ready (U2), and an empty page is not a pass.
  */
+/** The Zig version the release page tells a user to build with: `build.zig.zon`'s `minimum_zig_version`.
+ * 🔒 Refused when missing or not a version (review R12-B6): the page said "with Zig ? or later". Read in
+ * `is-release` too, so a bad manifest fails `checks` BEFORE any tag (round 11's rule for this file). */
+export function minimumZig(zon: string): string {
+  const v = zon.match(/\.minimum_zig_version = "([^"]+)"/)?.[1];
+  if (!v || !/^\d+\.\d+\.\d+$/.test(v)) {
+    throw new Error(`build.zig.zon: minimum_zig_version must be a version like 0.17.1, got ${v === undefined ? "none" : `"${v}"`}`);
+  }
+  return v;
+}
+
+/** The longest summary the Release page takes: far under GitHub's own limit on a release body, so an
+ *  over-long entry is refused here, before any tag, not by GitHub after it (review R12-B4). */
+export const SUMMARY_MAX = 1000;
+
 export function releaseNotes(releaseMd: string, version: string, minZig: string): string {
   const head = `### \`${version}\``;
-  const lines = releaseMd.split("\n");
+  const lines = releaseMd.split(/\r?\n/); // a file saved with CRLF reads the same (review R12-B5)
   const at = lines.findIndex((l) => l === head || l.startsWith(`${head} `));
   if (at < 0) throw new Error(`cmem/release.md has no "${head}" entry; write the release notes first (U2)`);
+  const entry = `cmem/release.md's "${head}" entry`;
+  const ends = (line: string) => /^#{1,6}\s/.test(line) || line.startsWith(">"); // the next heading or the record block
   const para: string[] = [];
-  for (const line of lines.slice(at + 1)) {
-    if (/^#{1,6}\s/.test(line) || line.startsWith(">")) break; // the next heading or the record block
-    if (line.trim() === "" && para.length) break;
-    if (line.trim() !== "") para.push(line.trim());
+  let i = at + 1;
+  for (; i < lines.length && !ends(lines[i]); i++) {
+    const line = lines[i].trim();
+    if (line === "" && para.length) break;
+    if (line === "") continue;
+    // The summary is ONE plain paragraph (releasing.md); a list, table, fence or HTML would be joined
+    // into one line and shown broken at the top of the Release page (review R12-B7).
+    if (/^([-*+]\s|\d+[.)]\s|\||```|~~~|<)/.test(line)) {
+      throw new Error(`${entry}: the summary must be one plain paragraph; this line is not plain text: ${JSON.stringify(line.slice(0, 60))}`);
+    }
+    para.push(line);
+  }
+  for (; i < lines.length && !ends(lines[i]); i++) {
+    if (lines[i].trim() !== "") {
+      throw new Error(`${entry}: the summary must be one paragraph; a second paragraph would be left off the Release page: ${JSON.stringify(lines[i].trim().slice(0, 60))}`);
+    }
   }
   const summary = para.join(" ");
-  if (!summary) throw new Error(`cmem/release.md's "${head}" entry has no summary paragraph`);
+  if (!summary) throw new Error(`${entry} has no summary paragraph`);
+  if (summary.length > SUMMARY_MAX) {
+    throw new Error(`${entry}: the summary is ${summary.length} characters; the most is ${SUMMARY_MAX} (move the detail to the record block)`);
+  }
   return [
     summary,
     "",
@@ -447,7 +493,10 @@ async function main(argv: string[]): Promise<number> {
     // 🔒 A release's notes are read HERE, in `checks`, before any tag (round 11): the `release` job
     // reads them only after `tag` has published the tag, and a bad entry then leaves a tag with no
     // page. A bad entry fails THIS step — `checks` red, nothing tagged.
-    if (rel) releaseNotes(readFileSync("cmem/release.md", "utf8"), version, "?");
+    if (rel) {
+      releaseNotes(readFileSync("cmem/release.md", "utf8"), version, "?"); // the entry's shape
+      minimumZig(readFileSync("build.zig.zon", "utf8")); // the Zig version the page will name (R12-B6)
+    }
     const out = `version=${version}\ntag=v${version}\nrelease=${rel}\n`;
     // APPENDED, never rewritten (round 8: a failed read of the file dropped the earlier outputs).
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, out);
@@ -457,8 +506,8 @@ async function main(argv: string[]): Promise<number> {
   if (!name || name !== `v${version}`) throw new Error(`the tag must be v${version} (src/root.zig), got ${name}`);
   if (cmd === "tag") return tag(ctx, name, `wazmrt ${version}`);
   if (cmd === "release") {
-    const zon = readFileSync("build.zig.zon", "utf8").match(/\.minimum_zig_version = "([^"]+)"/)?.[1] ?? "?";
-    return release(ctx, name, releaseNotes(readFileSync("cmem/release.md", "utf8"), version, zon));
+    const zig = minimumZig(readFileSync("build.zig.zon", "utf8"));
+    return release(ctx, name, releaseNotes(readFileSync("cmem/release.md", "utf8"), version, zig));
   }
   throw new Error("usage: github.ts is-release | tag <vX.Y.Z> | release <vX.Y.Z> [--dry-run]");
 }

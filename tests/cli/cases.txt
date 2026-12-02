@@ -53,6 +53,8 @@ mem.wat --max-memory 4M
 mem.wat --max-memory lots
 table.wat --max-table-elems 10
 table.wat --max-table-elems 1000
+gc.wat --max-gc-bytes 1K
+gc.wat --max-gc-bytes 4K
 loop.wat --max-iterations 1000
 
 # ---- --features and its position (§2.4b) ----

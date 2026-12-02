@@ -3,11 +3,11 @@
 // real runner: what Bun alone reads as 0 must be a failure, and Ctrl-C must read as interrupted.
 // Run: `bun test tools/release`.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, win32 } from "node:path";
 import { spawnSync } from "node:child_process";
-import { DEFAULT_PATHEXT, checkPath, pathOf, plan, runner, splitPath, status, whichWin } from "./spawn.ts";
+import { DEFAULT_PATHEXT, TIME_LIMIT_MS, checkPath, extensions, pathOf, plan, runner, splitPath, status, whichWin } from "./spawn.ts";
 
 test("plan: elsewhere the child runs directly", () => {
   expect(plan("zig", ["build", "test"], "linux")).toEqual({ file: "zig", args: ["build", "test"], windowsVerbatimArguments: false });
@@ -56,12 +56,24 @@ test("checkPath: every shape cmd.exe reads differently BY MACHINE or from Node i
     ["  ;C:\\d", "", "starts with an empty entry"],
     ['C:\\x;"";C:\\d', "", "quoted empty entry"], // ends cmd's search
     ["C:\\d.;C:\\y", "", "ending in `.`"], // cmd drops the dot, Node does not
+    ["C:\\D.\\bin;C:\\y", "", "ending in `.`"], // ...in a folder in the MIDDLE too (round 12, A1)
+    ["C:\\x;C:/D../bin", "", "ending in `.`"],
+    ['C:\\x;"C:\\D.\\bin"', "", "ending in `.`"],
+    ["C:\\x;C:\\D \\bin", "", "ending in `.` or a space"], // Win32 drops a trailing space too
+    ["C:\\x;C:\\a\\...\\bin", "", "ending in `.`"], // three dots is a name, not `..`
     ['C:\\x;"C:\\d;C:\\y', "", "unclosed double quote"],
     ["C:\\d", ".COM; .EXE", "PATHEXT holds"], // cmd does not trim PATHEXT
     ["C:\\d", ".COM;;.EXE", "PATHEXT holds"],
   ];
   for (const [path, pathext, why] of refused) expect(() => checkPath(path, pathext || DEFAULT_PATHEXT)).toThrow(why);
   expect(() => checkPath("C:\\x;;C:\\d;", DEFAULT_PATHEXT)).not.toThrow(); // empty entries LATER are read alike
+  // A folder that is only dots means the same to both; a dot INSIDE a name is no ending dot.
+  expect(() => checkPath("C:\\a\\..\\b;C:\\a\\.\\c;.\\x;C:\\v1.2\\bin;C:\\.cache\\z", DEFAULT_PATHEXT)).not.toThrow();
+  // ONE trailing `;` in PATHEXT is read by cmd as if absent (round 12, B1: it was refused).
+  expect(() => checkPath("C:\\d", ".COM;.EXE;")).not.toThrow();
+  expect(extensions(".COM;.EXE;")).toEqual([".COM", ".EXE"]);
+  expect(extensions(DEFAULT_PATHEXT)).toEqual([".COM", ".EXE", ".BAT", ".CMD"]);
+  expect(() => checkPath("C:\\d", ".COM;.EXE;;")).toThrow("PATHEXT holds"); // two are not one
   expect(() => whichWin("C:\\bin\\zig.exe", ";C:\\bin")).not.toThrow(); // a full path is not searched
 });
 
@@ -338,4 +350,59 @@ test("end to end: a same-named program in the CURRENT directory is not run — o
   const r = runner(stubDir)("echo-argv", ["x"]);
   expect(r.missing).toBe(true);
   expect(r.out).toBe("");
+});
+
+test("end to end: a child past its time limit is ended and FAILS, on time (review HARD-1)", () => {
+  const run = runner(stubDir, { default: 1500 });
+  const late = join(stubDir, "late.txt");
+  const t = Date.now();
+  // The child writes late.txt after 3 s — unless it was ended at 1.5 s.
+  const r = run("bun", ["-e", "setTimeout(()=>require('fs').writeFileSync('late.txt','x'),3000)"]);
+  const took = Date.now() - t;
+  expect(r.ok).toBe(false);
+  expect(r.interrupted).toBe(false);
+  expect(r.err).toContain("did not finish within 1500 ms; ended");
+  expect(took).toBeLessThan(10_000); // ended at its limit, not after the child's 3 s
+  // The PROGRAM is ended, not only cmd.exe around it on Windows (it ran on, holding its folder).
+  Bun.sleepSync(4000);
+  expect(existsSync(late)).toBe(false);
+  // ...and the same command inside its limit passes (the limit, not the command, failed it).
+  expect(runner(stubDir, { default: 60_000 })("bun", ["-e", "setTimeout(()=>{},10)"]).ok).toBe(true);
+}, 30_000);
+
+test("end to end: a piped child gets GIT_TERMINAL_PROMPT=0, so git fails at once instead of prompting (review HARD-1)", () => {
+  const r = runner(stubDir)("bun", ["-e", "console.log(process.env.GIT_TERMINAL_PROMPT??'unset')"]);
+  expect(r.ok).toBe(true);
+  expect(r.out).toBe("0");
+});
+
+test("the time limits: 10 minutes for git, 60 for the rest (review HARD-1)", () => {
+  expect(TIME_LIMIT_MS.git).toBe(10 * 60_000);
+  expect(TIME_LIMIT_MS.default).toBe(60 * 60_000);
+});
+
+test("whichWin: a program at a path of 260 characters or more is refused by name; 259 is found (round 12, B3, measured)", () => {
+  if (process.platform !== "win32") return;
+  const root = mkdtempSync(join(tmpdir(), "wazmrt-long-"));
+  try {
+    for (const total of [259, 260]) {
+      // <root>\<folders>\zq.exe of exactly `total` characters: 100-character folders, then the rest.
+      const folders: string[] = [String(total)];
+      let left = total - root.length - "\\zq.exe".length - (1 + folders[0].length);
+      while (left > 101) {
+        folders.push("d".repeat(100));
+        left -= 101;
+      }
+      folders.push("d".repeat(left - 1));
+      const dir = join(root, ...folders);
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, "zq.exe");
+      writeFileSync(file, "");
+      expect(file.length).toBe(total);
+      if (total < 260) expect(whichWin("zq", dir)?.toLowerCase()).toBe(file.toLowerCase()); // `.EXE` as PATHEXT spells it
+      else expect(() => whichWin("zq", dir)).toThrow(`a path of ${total} characters`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

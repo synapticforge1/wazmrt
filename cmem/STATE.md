@@ -6,7 +6,7 @@ Updated: 2026-12-01, at the end of the session
 - Released: 5.0.1 on 2026-11-12 (the first release made by CI)
 - Unreleased on `main` (pushed, `43bf1db`): C58, H47 1–2, C50 items 1–2 and 3 (A–B), the `atomic.fence` refusal
 - The next release is at least MINOR (surface gate +2 −0); README has its "next (unreleased)" rows
-- Working branch: main · Zig 0.17.1 is the minimum
+- Working branch: `review-2026-12-01` (local; review fixes committed, not pushed) · Zig 0.17.1 is the minimum
 
 ## Now
 - Contract v42–v45 written by wazmrt (the pen) and pushed; ⏳ PENDING MIRROR in wasmrt's copy.
@@ -17,12 +17,12 @@ Updated: 2026-12-01, at the end of the session
 
 ## Review
 - Run for: everything since 5.0.1, `v5.0.1..a0dec9b` — H37's standard (owner, 2026-12-01: "review")
-- Position: first review, BASIC running; then hardening, licensing, security, privacy (branch `review-2026-12-01`)
-- Open issues (`review-issues.md`, gitignored): carried from round 12 — basic 3, hardening 6; first review pending
-- Platforms passed: none recorded under H37 yet
+- Position: first review + 4 re-review rounds DONE; round 4 EMPTY in all five classes (converged); fixes committed
+- Open issues (`review-issues.md`, gitignored): HARD-3, HARD-4 only (held for wasmrt, letter C62)
+- Platforms passed: Windows x64, full suite with every fix (2026-12-01; `size`: lib +22, the documented path gap HEAD shows too); the rest of the matrix next
 
 ## Next
-1. The H37 review: the first review class by class, triage, fixes, re-reviews, then the suite on every platform.
+1. The H37 review: the full suite on the other platforms of the tier-3 matrix (test machines); then it is complete.
 2. H37 (a), (f): `review-process.md` slots and `platforms.md`; Owner commands with the seven review words.
 3. Merge `review-2026-12-01` to `main` when the review completes ("merge to main").
 4. H37 (d), (e) — the release script runs the review set; the test steps leave CI — then the release.

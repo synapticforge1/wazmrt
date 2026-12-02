@@ -379,7 +379,10 @@ security tests; the symlink fixtures now live in the OS temp dir — `working-ru
       ``### `X.Y.Z` `` or that followed by a space (` — …`); then the summary — every non-blank
       line up to the first blank line, blank lines right after the heading skipped, ending early at
       a line starting `>` (column 0) or a heading. Write it as ONE plain paragraph: the summary is
-      the top of the Release page. `bump.ts` refuses a bump without it, `push.ts` refuses a bump
+      the top of the Release page. Enforced (review 2026-12-01, R12-B7/B4/B5): a line starting as a
+      list item, table row, fence or HTML is refused, so is any further text before the `>` block or
+      the next heading (it would be left off the page), and so is a summary over 1,000 characters
+      (`SUMMARY_MAX`); CRLF line ends read the same as LF. `bump.ts` refuses a bump without it, `push.ts` refuses a bump
       commit without it, and CI's "Is this a release?" fails `checks` without it — all BEFORE any
       tag (review round 11: CI used to read it only after making the tag, which then had no page).
     - **AFTER CI's run is read back** (the tag peels to the bump commit, the page exists, the

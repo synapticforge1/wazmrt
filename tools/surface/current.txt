@@ -422,6 +422,7 @@ run env.wat --env A=1 --env B=2 exits 12
 run env.wat --env A=1 exits 11
 run env.wat exits 10
 run export.wat add 2 3 exits 0
+run gc.wat --max-gc-bytes 4K exits 0
 run mem.wat --max-memory 4M exits 0
 run mem.wat --pins pins.txt --no-verify exits 0
 run mem.wat --pins pins.txt --verify warn --yes exits 0

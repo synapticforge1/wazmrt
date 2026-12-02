@@ -495,6 +495,8 @@ pub fn assemble(a: std.mem.Allocator, src: []const u8) Error![]const u8 {
 
 /// Assemble a parsed `(module …)` form (`module[0]` is the `module` keyword).
 pub fn assembleModule(a: std.mem.Allocator, module: []const Sexpr) Error![]const u8 {
+    NameIndex.reset(); // no name index outlives the module it was built for (review HARD-7)
+    defer NameIndex.reset();
     var funcs: List(Func) = .empty;
     var func_names: List(?[]const u8) = .empty;
     var exports: List(ExportDef) = .empty;
@@ -2286,12 +2288,7 @@ fn emitConstExpr(a: std.mem.Allocator, out: *List(u8), sigs: *List(Sig), pending
 
 fn resolveType(type_names: []const ?[]const u8, s: Sexpr) Error!u32 {
     const atom = s.asAtom() orelse return error.BadImmediate;
-    if (atom.len != 0 and atom[0] == '$') {
-        for (type_names, 0..) |nm, i| {
-            if (nm != null and std.mem.eql(u8, nm.?, atom)) return @intCast(i);
-        }
-        return error.UnknownIdentifier;
-    }
+    if (atom.len != 0 and atom[0] == '$') return NameIndex.find(type_names, atom) orelse error.UnknownIdentifier;
     return parseIndex(s);
 }
 
@@ -4251,12 +4248,7 @@ fn untargetedProposalMnemonic(name: []const u8) bool {
 
 fn resolveLocal(ctx: *Ctx, s: Sexpr) Error!u32 {
     const atom = s.asAtom() orelse return error.BadImmediate;
-    if (atom.len != 0 and atom[0] == '$') {
-        for (ctx.local_names, 0..) |nm, i| {
-            if (nm != null and std.mem.eql(u8, nm.?, atom)) return @intCast(i);
-        }
-        return error.UnknownIdentifier;
-    }
+    if (atom.len != 0 and atom[0] == '$') return NameIndex.find(ctx.local_names, atom) orelse error.UnknownIdentifier;
     return parseIndex(s);
 }
 
@@ -4268,14 +4260,83 @@ fn resolveFunc(ctx: *Ctx, s: Sexpr) Error!u32 {
 
 fn resolveByName(names: []const ?[]const u8, s: Sexpr) Error!u32 {
     const atom = s.asAtom() orelse return error.BadImmediate;
-    if (atom.len != 0 and atom[0] == '$') {
+    if (atom.len != 0 and atom[0] == '$') return NameIndex.find(names, atom) orelse error.UnknownIdentifier;
+    return parseIndex(s);
+}
+
+/// `$name` → index for one name list, hashed once the list is long (review HARD-7, 2026-12-01).
+///
+/// Each lookup used to scan its list, so N references to N names cost N²: assembling 20,000
+/// functions that each call the one before took 5.5 s (debug), 40,000 subtypes 28.6 s, while
+/// decoding the result took 0.05 s. The lists are `[]const ?[]const u8` slices threaded through
+/// some sixty call sites and still growing while they are read, so rather than change their type
+/// this keeps a per-thread index per list, keyed by the slice's address: a list read again is indexed
+/// only for the names added since, and one that moved (an `ArrayList` growing) is indexed again.
+///
+/// 🔒 **The scan stays the authority.** A hit is returned only when `names[i]` really is the name
+/// (an address can be reused by another list); a miss — a name not there, or a stale index — is
+/// answered by the scan; a list found to hold a name twice is scanned from then on (the scan's
+/// answer is the FIRST holder). Lists only grow by append — nothing rewrites an entry — so the
+/// one case left where the index could differ is an address reused by another list that holds a
+/// duplicate, and a module with a duplicate name is refused (`checkUniqueNames`) whatever the
+/// index said. Short lists are scanned outright. `assembleModule` clears the cache on entry and
+/// exit, so no index outlives the module it was built for (its keys are slices of its text).
+const NameIndex = struct {
+    const min_len = 32;
+    const gpa = std.heap.page_allocator;
+    /// One index per list, kept for the whole module (re-review of HARD-7: a fixed set of 8 slots
+    /// evicted round-robin rebuilt an index on nearly every lookup once more than 8 long lists were
+    /// read in turn — 2.8× slower than the scan it replaced). A list that MOVED leaves its old entry
+    /// behind until the module ends: an `ArrayList` moves O(log n) times, so that is O(n) in all.
+    /// A list is INDEXED only once it has been scanned `scans_first` times (re-review round 2, N1:
+    /// indexing every long list at its first lookup made 100,000 functions of 32 named locals, each
+    /// read once, 2.4× slower and 400 MB larger than the scan). Until then a list costs a counter;
+    /// a list read thousands of times is indexed after a few scans. Its scans before the index are
+    /// bounded (`scans_first` × its length), so the whole stays linear.
+    const scans_first = 16;
+    const Entry = struct { len: usize = 0, dups: bool = false, scans: u32 = 0, map: std.StringHashMapUnmanaged(u32) = .empty };
+    threadlocal var lists: std.AutoHashMapUnmanaged(usize, Entry) = .empty;
+
+    fn reset() void {
+        var it = lists.valueIterator();
+        while (it.next()) |e| e.map.deinit(gpa);
+        lists.deinit(gpa);
+        lists = .empty;
+    }
+
+    fn scan(names: []const ?[]const u8, atom: []const u8) ?u32 {
         for (names, 0..) |nm, i| {
             if (nm != null and std.mem.eql(u8, nm.?, atom)) return @intCast(i);
         }
-        return error.UnknownIdentifier;
+        return null;
     }
-    return parseIndex(s);
-}
+
+    fn find(names: []const ?[]const u8, atom: []const u8) ?u32 {
+        if (names.len < min_len) return scan(names, atom);
+        const gop = lists.getOrPut(gpa, @intFromPtr(names.ptr)) catch return scan(names, atom);
+        if (!gop.found_existing) gop.value_ptr.* = .{};
+        const e = gop.value_ptr;
+        if (e.len == 0 and !e.dups and e.scans < scans_first) { // not indexed yet: scan, and count it
+            e.scans += 1;
+            return scan(names, atom);
+        }
+        if (e.len > names.len) { // the same address, a shorter list: another list
+            e.map.clearRetainingCapacity();
+            e.len = 0;
+            e.dups = false;
+        }
+        while (e.len < names.len and !e.dups) : (e.len += 1) {
+            const nm = names[e.len] orelse continue;
+            const g = e.map.getOrPut(gpa, nm) catch return scan(names, atom);
+            if (g.found_existing) e.dups = true else g.value_ptr.* = @intCast(e.len);
+        }
+        if (e.dups) return scan(names, atom); // a name held twice: the scan's first holder
+        if (e.map.get(atom)) |i| {
+            if (i < names.len) if (names[i]) |nm| if (std.mem.eql(u8, nm, atom)) return i;
+        }
+        return scan(names, atom);
+    }
+};
 
 fn parseIndex(s: Sexpr) Error!u32 {
     const atom = s.asAtom() orelse return error.BadImmediate;
@@ -10303,4 +10364,58 @@ test "H10: the assembler spells and aligns every D1 instruction as binaryang's d
     }
     if (wrong != 0) std.debug.print("\n  D1 = binaryang {s}: {d} disagreement(s)\n", .{ defs.source.version, wrong });
     try std.testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "review HARD-7: the name index answers as the scan does — growth, a reused address, misses, first holder" {
+    NameIndex.reset();
+    defer NameIndex.reset();
+    var names: [100]?[]const u8 = undefined;
+    var bufs: [100][8]u8 = undefined;
+    for (&names, 0..) |*n, i| n.* = std.fmt.bufPrint(&bufs[i], "$n{d}", .{i}) catch unreachable;
+    names[7] = null; // an unnamed entry
+    // A list is indexed only after `scans_first` scans (round 2, N1); each case below first reads its
+    // list that often, and checks the index exists, so the INDEX's answers are what is tested.
+    const warm = struct {
+        fn f(l: []const ?[]const u8) !void {
+            for (0..NameIndex.scans_first) |_| _ = NameIndex.find(l, "$warm-up");
+            _ = NameIndex.find(l, "$warm-up");
+            try std.testing.expect(NameIndex.lists.get(@intFromPtr(l.ptr)).?.len == l.len);
+        }
+    }.f;
+    try warm(names[0..40]);
+    // A list read at 40, then grown to 100 at the SAME address: names added later are found.
+    try std.testing.expectEqual(@as(?u32, 39), NameIndex.find(names[0..40], "$n39"));
+    try std.testing.expectEqual(@as(?u32, null), NameIndex.find(names[0..40], "$n99"));
+    try std.testing.expectEqual(@as(?u32, 99), NameIndex.find(names[0..100], "$n99"));
+    try std.testing.expectEqual(@as(?u32, null), NameIndex.find(names[0..100], "$n7"));
+    // The same address now holding OTHER names (a reused allocation): the index is stale, and the
+    // answer is still the scan's — a renamed entry is found where it is, an old name is gone.
+    var other: [8]u8 = undefined;
+    names[50] = std.fmt.bufPrint(&other, "$x", .{}) catch unreachable;
+    try std.testing.expectEqual(@as(?u32, 50), NameIndex.find(names[0..100], "$x"));
+    try std.testing.expectEqual(@as(?u32, null), NameIndex.find(names[0..100], "$n50"));
+    // A list holding a name twice gives its FIRST holder, as the scan does (the module is refused
+    // later anyway), and its other names are still found.
+    var dup = names;
+    dup[90] = "$n70";
+    for (0..NameIndex.scans_first + 1) |_| _ = NameIndex.find(dup[0..100], "$warm-up"); // indexed, and found the duplicate
+    try std.testing.expect(NameIndex.lists.get(@intFromPtr(&dup)).?.dups);
+    try std.testing.expectEqual(@as(?u32, 70), NameIndex.find(dup[0..100], "$n70"));
+    try std.testing.expectEqual(@as(?u32, 99), NameIndex.find(dup[0..100], "$n99"));
+    var dup2 = names;
+    dup2[30] = "$n80";
+    for (0..NameIndex.scans_first + 1) |_| _ = NameIndex.find(dup2[0..100], "$warm-up");
+    try std.testing.expectEqual(@as(?u32, 30), NameIndex.find(dup2[0..100], "$n80"));
+    // Many long lists read in turn (the 8-slot version thrashed here): every one still answers.
+    var lists: [20][40]?[]const u8 = undefined;
+    for (&lists, 0..) |*l, k| {
+        l.* = names[0..40].*;
+        l[k] = "$own";
+    }
+    for (&lists) |*l| try warm(l);
+    for (&lists, 0..) |*l, k| try std.testing.expectEqual(@as(?u32, @intCast(k)), NameIndex.find(l, "$own"));
+    // A long list read only a few times is never indexed (N1): it costs a counter, not a map.
+    var once = names;
+    _ = NameIndex.find(once[0..100], "$n1");
+    try std.testing.expectEqual(@as(usize, 0), NameIndex.lists.get(@intFromPtr(&once)).?.len);
 }

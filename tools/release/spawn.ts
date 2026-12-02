@@ -57,7 +57,10 @@ export function pathOf(env: Record<string, string | undefined>): string {
  */
 const PATH_ODD: [RegExp, string][] = [
   [/^[ \t]|[ \t]$/, "an entry with leading or trailing spaces or tabs"],
-  [/\.$/, "an entry ending in `.` (cmd drops the dot, Node does not)"],
+  // Any FOLDER of the entry, not only its last (review round 12, A1: `D.\bin` — cmd drops the dot
+  // and runs D's program, the lookup did not; Win32 drops a trailing space the same way). Only the
+  // folders `.` and `..` mean the same to both and are not refused.
+  [/(^|[\\/])(?!\.{1,2}(?=[\\/]|$))[^\\/]*[. ](?=[\\/]|$)/, "a folder ending in `.` or a space (cmd drops it, Node does not)"],
 ];
 
 /** Refuse a PATH (or PATHEXT) shape cmd.exe reads differently by machine or from Node; see `PATH_ODD`. */
@@ -70,7 +73,7 @@ export function checkPath(path: string, pathext: string): void {
     for (const e of [r, r.replaceAll('"', "")])
       for (const [re, why] of PATH_ODD) if (e !== "" && re.test(e)) throw new Error(`PATH holds ${why}: ${JSON.stringify(r)} — cmd.exe reads it differently by machine; fix PATH`);
   }
-  for (const e of pathext.split(";"))
+  for (const e of extensions(pathext))
     if (!/^\.[^\s.;]+$/.test(e)) throw new Error(`PATHEXT holds ${JSON.stringify(e)}, not a plain ".EXT" — cmd.exe reads it differently; fix PATHEXT`);
 }
 
@@ -102,6 +105,18 @@ export function splitPath(path: string): string[] {
     .filter((e) => e !== "");
 }
 
+/**
+ * PATHEXT's extensions, in order. ONE trailing `;` is dropped: cmd.exe runs `.EXE;` as `.EXE`
+ * (review round 12, B1 — it was refused as an empty extension). Any other empty entry is still
+ * refused by `checkPath`.
+ */
+export function extensions(pathext: string): string[] {
+  return (pathext.endsWith(";") ? pathext.slice(0, -1) : pathext).split(";");
+}
+
+/** Win32's MAX_PATH: cmd.exe's limit on a program's path, the terminating NUL included. */
+const MAX_PATH = 260;
+
 /** The PATHEXT cmd.exe uses when the variable is unset or empty. */
 export const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
 
@@ -113,7 +128,7 @@ export const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
 export function whichWin(cmd: string, path: string, pathext = DEFAULT_PATHEXT): string | null {
   const bare = !/[\\/]/.test(cmd);
   checkPath(bare ? path : "", pathext); // a path given in full is not searched; its PATHEXT still counts
-  const exts = pathext.split(";");
+  const exts = extensions(pathext);
   const named = /\.[^.\\/]+$/.test(cmd);
   const candidates = (base: string) => (named ? [base, ...exts.map((e) => base + e)] : exts.map((e) => base + e));
   const isFile = (p: string) => {
@@ -133,12 +148,21 @@ export function whichWin(cmd: string, path: string, pathext = DEFAULT_PATHEXT): 
     }
   };
   const bases = bare ? splitPath(path).map((dir) => win32.join(dir, cmd)) : [cmd];
-  for (const base of bases) for (const c of candidates(base)) if (isFile(c)) return c;
+  for (const base of bases)
+    for (const c of candidates(base))
+      if (isFile(c)) {
+        // cmd.exe neither finds nor runs a program whose path is MAX_PATH (260) characters or more
+        // (review round 12, B3; measured: 259 runs, by path and by name; 260 does not, either way),
+        // so a program found there would not be the one cmd runs — refused by name, never guessed.
+        if (c.length >= MAX_PATH)
+          throw new Error(`${cmd} is found at ${c}, a path of ${c.length} characters; cmd.exe cannot search for or run a program past ${MAX_PATH - 1} — move it to a shorter path`);
+        return c;
+      }
   return null;
 }
 
-/** What runs: `missing` when the command does not resolve (Windows) — then nothing may run. */
-export type Plan = { file: string; args: string[]; windowsVerbatimArguments: boolean; missing?: boolean };
+/** What runs: `missing` when the command does not resolve (Windows) — then nothing may run. `exe`: on Windows, the program cmd.exe starts. */
+export type Plan = { file: string; args: string[]; windowsVerbatimArguments: boolean; missing?: boolean; exe?: string };
 
 export function plan(
   cmd: string,
@@ -162,7 +186,7 @@ export function plan(
   if (/\.(cmd|bat)$/i.test(exe)) throw new Error(`${cmd} resolves to the batch file ${exe}; its own \`exit\` would bypass the exit-code mapping — put the real .exe first on PATH`);
   // A name with an extension OUTSIDE PATHEXT (`z.ps1`, `x.txt`) is opened by its file association,
   // whose exit code is not the program's (round 10): only a PATHEXT program runs.
-  const exts = (envOf(process.env, "PATHEXT") || DEFAULT_PATHEXT).split(";").map((e) => e.trim().toUpperCase());
+  const exts = extensions(envOf(process.env, "PATHEXT") || DEFAULT_PATHEXT).map((e) => e.trim().toUpperCase());
   if (!exts.includes(win32.extname(exe).toUpperCase()))
     throw new Error(`${cmd} resolves to ${exe}, which is not a program (its extension is not in PATHEXT)`);
   if (CMD_UNSAFE.test(exe)) throw new Error(`${cmd} resolves to ${exe}, whose path holds " % or !, which cmd.exe would change; install it on a path without them`);
@@ -173,7 +197,7 @@ export function plan(
   const map = "if !errorlevel!==-1073741510 (exit 130) else if not !errorlevel!==0 (exit 1)";
   const full = `"${line} & ${map}"`;
   if (full.length > CMD_MAX_LINE) throw new Error(`the command line for ${cmd} is ${full.length} characters; cmd.exe takes at most ${CMD_MAX_LINE} here`);
-  return { file: comspec || "cmd.exe", args: ["/d", "/v:on", "/s", "/c", full], windowsVerbatimArguments: true };
+  return { file: comspec || "cmd.exe", args: ["/d", "/v:on", "/s", "/c", full], windowsVerbatimArguments: true, exe };
 }
 
 /** The child's status, as these tools read it: did it pass, was it interrupted? (Never "missing": see the header.) */
@@ -187,16 +211,52 @@ export function status(code: number | null, signal: string | null, platform: str
 export type Result = { ok: boolean; out: string; err: string; missing?: boolean; interrupted?: boolean; raw?: string };
 export type Run = (cmd: string, args: string[], inherit?: boolean) => Result;
 
+/**
+ * 🔒 How long a child may run (review 2026-12-01, HARD-1): a stalled network or a credential prompt
+ * no one can see used to hang `bump.ts` / `push.ts` for ever. A git command gets 10 minutes, the
+ * gate (`zig build test`) and anything else 60 — the time CI gives its whole `checks` job. A child
+ * past its limit is ended and its step FAILS, so `bump.ts` restores its edits as for any failure.
+ * (Measured through cmd.exe on Windows: the limit ends the run on time, piped or inherited.)
+ */
+export const TIME_LIMIT_MS: Record<string, number> = { git: 10 * 60_000, default: 60 * 60_000 };
+
+/**
+ * Windows: end (with their own children) the processes named `name` whose parent was `parentPid`.
+ * False when that could not be done or confirmed — then the caller says so (re-review of HARD-1:
+ * the message said "ended" even when PowerShell failed).
+ */
+function endChildren(parentPid: number, name: string): boolean {
+  if (!/^[\w.+-]+$/.test(name)) return false; // only a plain file name goes into the query
+  const ps = `try { $failed = 0; Get-CimInstance Win32_Process -ErrorAction Stop -Filter "ParentProcessId=${parentPid} AND Name='${name}'" | ForEach-Object { taskkill.exe /T /F /PID $_.ProcessId | Out-Null; if ($LASTEXITCODE -ne 0) { $failed = 1 } }; exit $failed } catch { exit 1 }`;
+  const k = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], { stdio: "ignore", timeout: 30_000 });
+  return !k.error && k.status === 0;
+}
+
 /** The runner `bump.ts` and `push.ts` use: synchronous, through `plan`, read through `status`. */
-export function runner(cwd: string): Run {
+export function runner(cwd: string, limits: Record<string, number> = TIME_LIMIT_MS): Run {
   return (cmd, args, inherit = false) => {
     const p = plan(cmd, args);
     if (p.missing) return { ok: false, out: "", err: `${cmd}: not found on PATH`, missing: true, interrupted: false, raw: "" };
-    const r = spawnSync(p.file, p.args, { cwd, encoding: "utf8", stdio: inherit ? "inherit" : "pipe", windowsVerbatimArguments: p.windowsVerbatimArguments });
+    const timeout = limits[cmd] ?? limits.default;
+    // A git child whose output is piped cannot show a prompt anyone could answer: it fails at once
+    // instead of waiting for its limit (HARD-1). An inherited one (the push) may still prompt.
+    const env = inherit ? process.env : { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+    const r = spawnSync(p.file, p.args, { cwd, env, encoding: "utf8", stdio: inherit ? "inherit" : "pipe", windowsVerbatimArguments: p.windowsVerbatimArguments, timeout });
     const s = status(r.status, r.signal);
-    const enoent = (r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+    const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+    const enoent = code === "ENOENT";
     // On Windows the process started is cmd.exe: its absence is not "<cmd> is missing" (round 6).
     if (enoent && p.windowsVerbatimArguments) throw new Error(`cannot start cmd.exe (${p.file}); check ComSpec`);
+    if (code === "ETIMEDOUT") {
+      // On Windows the limit ends cmd.exe, not the program cmd started, which ran on (measured: a
+      // `bun -e` sleeper outlived its cmd and kept its folder locked). End that program's tree too,
+      // found by its parent (cmd's pid) AND its name, so a reused pid cannot name another process.
+      const ended = !p.exe || (r.pid !== undefined && endChildren(r.pid, win32.basename(p.exe)));
+      const within = timeout >= 60_000 ? `${timeout / 60_000} minutes` : `${timeout} ms`;
+      const stopped = ended ? "ended" : "cmd.exe was ended, but the program it started may still be running — check for it";
+      const err = `${cmd} ${args.join(" ")}: did not finish within ${within}; ${stopped}`;
+      return { ok: false, out: (r.stdout ?? "").trim(), err, missing: false, interrupted: false, raw: r.stdout ?? "" };
+    }
     return { ok: s.ok && !r.error, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim(), missing: enoent, interrupted: s.interrupted, raw: r.stdout ?? "" };
   };
 }

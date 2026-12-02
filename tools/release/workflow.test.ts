@@ -43,7 +43,7 @@ const EXE_RUN = "& { $PSNativeCommandUseErrorActionPreference = $false;"; // the
  * To change the workflow: edit it, run this test, review the diff of release.yml, then put the new
  * value printed below here — in the same commit, whose message says what changed and why.
  */
-const RELEASE_YML_SHA256 = "0e467e9ca1c1155b592878e4c6c6205405dbf49acc73b5c455640b377f558c28"; // round 12, class C: RELEASE_TESTS_MIN 217 -> 224
+const RELEASE_YML_SHA256 = "28076e0376da643614b95a62a493c823d7dd4bcd3b680678c563f2c178d20b71"; // review 2026-12-01 (R12-B1..B8, R12-A1, HARD-1): RELEASE_TESTS_MIN 224 -> 238
 
 test("release.yml is exactly the reviewed text: any edit moves this pin, in the same commit (round 6)", () => {
   const text = readFileSync(".github/workflows/release.yml", "utf8").replace(/\r\n/g, "\n");
