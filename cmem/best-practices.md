@@ -1906,8 +1906,10 @@ HARD-6
 
 `spawnSync`'s `timeout` killed the `cmd.exe` that `spawn.ts` runs every child through, on time — and
 the program cmd had started ran on (a `bun -e` sleeper outlived it and held its folder locked; the test
-suite's cleanup failed EBUSY). 🔒 **Prove a kill by an effect the child would have, not by the call
-returning: the test lets the child write a file after the limit and asserts the file never appears.**
+suite's cleanup failed EBUSY). 🔒 **Prove a kill by the child's own state, not by the call returning
+— and with no race: the child writes its PID at once, and the test asserts that PID is gone.** The
+first version raced (the child wrote a file 3 s in; a cold CI runner's PowerShell kill can land
+later), passed here and was the likeliest cause of CI's red self-tests on 2026-12-02.
 And a PowerShell pipeline (`… | ForEach-Object { taskkill … | Out-Null }`) exits 0 whatever taskkill
 or the query returned: track `$LASTEXITCODE`, use `-ErrorAction Stop` inside `try`/`catch { exit 1 }`.
 Three re-review rounds were needed to make the "ended" message honest. — 2026-12-01, review HARD-1,

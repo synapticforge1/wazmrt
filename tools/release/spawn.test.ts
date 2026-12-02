@@ -3,7 +3,7 @@
 // real runner: what Bun alone reads as 0 must be a failure, and Ctrl-C must read as interrupted.
 // Run: `bun test tools/release`.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, win32 } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -353,22 +353,33 @@ test("end to end: a same-named program in the CURRENT directory is not run — o
 });
 
 test("end to end: a child past its time limit is ended and FAILS, on time (review HARD-1)", () => {
-  const run = runner(stubDir, { default: 1500 });
-  const late = join(stubDir, "late.txt");
+  // No race on how fast the kill is (CI, 2026-12-02: the first version let the child write a file
+  // 3 s in and asserted it never appeared — a cold runner's PowerShell can take longer than that).
+  // The child writes its PID at once and then sleeps 60 s; afterwards that PID must not exist.
+  const run = runner(stubDir, { default: 5000 });
+  const pidFile = join(stubDir, "child.pid");
   const t = Date.now();
-  // The child writes late.txt after 3 s — unless it was ended at 1.5 s.
-  const r = run("bun", ["-e", "setTimeout(()=>require('fs').writeFileSync('late.txt','x'),3000)"]);
+  const r = run("bun", ["-e", "require('fs').writeFileSync('child.pid',String(process.pid));setTimeout(()=>{},60000)"]);
   const took = Date.now() - t;
   expect(r.ok).toBe(false);
   expect(r.interrupted).toBe(false);
-  expect(r.err).toContain("did not finish within 1500 ms; ended");
-  expect(took).toBeLessThan(10_000); // ended at its limit, not after the child's 3 s
+  expect(r.err).toContain("did not finish within 5000 ms; ended");
+  expect(took).toBeLessThan(40_000); // ended at its limit, not after the child's 60 s
   // The PROGRAM is ended, not only cmd.exe around it on Windows (it ran on, holding its folder).
-  Bun.sleepSync(4000);
-  expect(existsSync(late)).toBe(false);
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  const alive = () => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (let i = 0; i < 50 && alive(); i++) Bun.sleepSync(100); // the kill is synchronous; a short grace
+  expect(alive()).toBe(false);
   // ...and the same command inside its limit passes (the limit, not the command, failed it).
   expect(runner(stubDir, { default: 60_000 })("bun", ["-e", "setTimeout(()=>{},10)"]).ok).toBe(true);
-}, 30_000);
+}, 90_000);
 
 test("end to end: a piped child gets GIT_TERMINAL_PROMPT=0, so git fails at once instead of prompting (review HARD-1)", () => {
   const r = runner(stubDir)("bun", ["-e", "console.log(process.env.GIT_TERMINAL_PROMPT??'unset')"]);

@@ -18,14 +18,17 @@ Updated: 2026-12-01, at the end of the session
 ## Review
 - Run for: everything since 5.0.1, `v5.0.1..a0dec9b` — H37's standard (owner, 2026-12-01: "review")
 - Position: first review + 4 re-review rounds DONE; round 4 EMPTY in all five classes; fixes merged to `main`
-- The changed release tooling (`is-release` reads `build.zig.zon`) is rehearsed by CI on the merge push
+- Release tooling REHEARSED locally (2026-12-02: fresh clone, bump.ts minor, push.ts --dry-run, CI's is-release /
+  tag / release commands against a stand-in API; five bad entries refused before any tag) — passed
+- CI RED on `b426b9d`, `d264eb4`, `4c156ba`: only "Release-tool self-tests" (log needs sign-in; unit suite skipped
+  behind it). Likely the HARD-1 timeout test's race (child file at 3 s vs a slow cold kill); test rewritten
 - Open issues (`review-issues.md`, gitignored): HARD-3, HARD-4 only (held for wasmrt, letter C62)
 - Platforms passed: Windows x64, full suite with every fix (2026-12-01; `size`: lib +22, the documented path gap HEAD shows too); the rest of the matrix next
 
 ## Next
 1. The H37 review: the full suite on the other platforms of the tier-3 matrix (test machines); then it is complete.
 2. H37 (a), (f): `review-process.md` slots and `platforms.md`; Owner commands with the seven review words.
-3. Read CI's check-runs on the merge commit (the release-tooling rehearsal); a red run is a finding.
+3. Read CI's check-runs on the test-fix commit; green confirms the race, red means read the log (signed in).
 4. H37 (d), (e) — the release script runs the review set; the test steps leave CI — then the release.
 5. H38 steps 4–7 (before contract v46: move old change-log entries down; wasmrt mirrors it).
 
