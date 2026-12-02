@@ -7,3 +7,5 @@ zig-out/
 cmem/local/
 # The root CLAUDE.md is untracked: it only points at cmem/STATE.md and cmem/INDEX.md (letter H38).
 /CLAUDE.md
+# H37 (letter, 2026-11-17): review findings stay local, never on GitHub; the privacy gate checks it is untracked.
+cmem/review-issues.md

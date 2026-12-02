@@ -1077,7 +1077,15 @@ fn decodeAtomic(r: *Reader, sub: u32) DecodeError!Instr {
         // atomic.fence: a reserved 0x00. 🔒 A NONZERO byte is refused (owner, 2026-12-01: "yes wazmrt
         // should refuse it also"; contract v45): wasmrt refuses it until shared-everything-threads, which
         // gives the byte a meaning, is in scope (owner, 2026-11-24). wazmrt read the byte and ignored it.
-        0x03 => if (try r.readByte() != 0x00) return error.MalformedFlag,
+        0x03 => {
+            // The refusal names the INSTRUCTION's start (the 0xFE prefix, just before the sub-opcode the
+            // caller read), as wasmtime names it (review BASIC-1).
+            const prefix_at = r.mark -| 1;
+            if (try r.readByte() != 0x00) {
+                r.mark = prefix_at;
+                return error.MalformedFlag;
+            }
+        },
         0x00, 0x01, 0x02, // notify / wait32 / wait64
         0x10...max_atomic_sub, // loads / stores / rmw / cmpxchg
         => at.mem = try readMemArg(r),
@@ -1097,9 +1105,13 @@ fn decodeSimd(r: *Reader, sub: u32) DecodeError!Instr {
         },
         0x0c, 0x0d => { // v128.const / i8x16.shuffle: 16 immediate bytes (LE)
             var v: u128 = 0;
+            // ONE read of the 16 bytes (review BASIC-1): a truncated immediate is refused at its
+            // START, as wasmtime names it — byte by byte, the refusal named the last byte present.
+            const imm = try r.readBytes(16);
             var i: u5 = 0;
             while (i < 16) : (i += 1) {
-                const b = try r.readByte();
+                const b = imm[i];
+                if (sub == 0x0d and b >= 32) r.mark = r.pos - 16 + i; // a bad lane names its own byte
                 // `i8x16.shuffle`'s 16 bytes are LANE INDICES selecting from the
                 // two 16-byte operands, so each must be < 32. Extract/replace and
                 // load/store_lane are bounds-checked (below / above); shuffle was

@@ -166,6 +166,8 @@ pub const FailureSite = struct {
     disabled_proposal: ?features.Feature = null,
     /// A function BODY that did not decode (C50 stage B): the byte at the refusal, for its words.
     decode_byte: ?u8 = null,
+    /// True when the failure IS a body that did not decode (its byte may be null: the body ran out).
+    body_decode: bool = false,
     /// A control instruction outside its block (C50 stage C): its opcode byte, for its words.
     control_op: ?u8 = null,
 
@@ -188,11 +190,19 @@ pub const FailureSite = struct {
     /// wasmtime's words for a function body that did not decode (C50 item 3, stage B), read from
     /// `wasm-tools validate` 1.263 on the same bytes; null for any other failure.
     pub fn decodeWords(self: FailureSite, e: anyerror, buf: []u8) ?[]const u8 {
-        const b = self.decode_byte orelse return null;
+        if (!self.body_decode) return null;
+        return bodyDecodeWords(e, self.decode_byte, buf);
+    }
+
+    /// wasmtime's words for refusal `e` of a function body, `b` the byte at the refusal (null past the
+    /// body's end). Shared with the CLI's summary mode, which decodes bodies on its own.
+    pub fn bodyDecodeWords(e: anyerror, b: ?u8, buf: []u8) ?[]const u8 {
         return switch (e) {
-            error.IllegalOpcode, error.UnsupportedOpcode => std.fmt.bufPrint(buf, "illegal opcode: 0x{x}", .{b}) catch null,
             error.UnexpectedEof => "unexpected end-of-file",
-            error.LebOverflow => if (b & 0x80 != 0)
+            // The one MalformedFlag a body can raise: `atomic.fence`'s reserved byte (contract v45).
+            error.MalformedFlag => "nonzero byte after `atomic.fence`",
+            error.IllegalOpcode, error.UnsupportedOpcode => std.fmt.bufPrint(buf, "illegal opcode: 0x{x}", .{b orelse return null}) catch null,
+            error.LebOverflow => if ((b orelse return null) & 0x80 != 0)
                 "invalid var_u32: integer representation too long"
             else
                 "invalid var_u32: integer too large",
@@ -467,6 +477,7 @@ pub fn validateWith(gpa: std.mem.Allocator, module: *const Module, era: features
                 // C50 stage B: the body did not decode — its refusal is at the body's offset plus p.
                 site.offset = std.math.cast(u32, code.body_offset + p) orelse std.math.maxInt(u32);
                 site.decode_byte = if (p < code.body.len) code.body[p] else null;
+                site.body_decode = true;
             } else site.offset = offsetOfPc(arena.allocator(), code, pc_hint);
             // C50 stage C: `else` / `catch` / `catch_all` / `delegate` outside their block — the opcode
             // byte, for wasmtime's words, and the offset just AFTER it, where wasm-tools names these.
@@ -2980,5 +2991,31 @@ test "C50 stage C: control instructions outside their block, in wasmtime's words
         const s = lastFailureSite();
         try std.testing.expectEqual(@as(?u32, c[2]), s.offset);
         try std.testing.expectEqualStrings(c[3], s.controlWords(c[1]).?);
+    }
+}
+
+// 🔒 Review BASIC-1 (2026-12-01): body refusals that printed an error NAME now carry wasmtime's words at
+// wasmtime's offset (`wasm-tools validate` 1.263, default features, on these bytes).
+test "review BASIC-1: body refusals in wasmtime's words, at its offset" {
+    const head = types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++
+        [_]u8{ 0x01, 0x04, 0x01, 0x60, 0x00, 0x00 } ++ [_]u8{ 0x03, 0x02, 0x01, 0x00 };
+    const cases = [_]struct { []const u8, anyerror, u32, []const u8 }{
+        // atomic.fence with a nonzero reserved byte: named at the instruction's start (the 0xFE prefix)
+        .{ &.{ 0x00, 0xfe, 0x03, 0x01, 0x0b }, error.MalformedFlag, 23, "nonzero byte after `atomic.fence`" },
+        // v128.const with only 2 of its 16 bytes: named at the immediate's start
+        .{ &.{ 0x00, 0xfd, 0x0c, 0x00, 0x00 }, error.UnexpectedEof, 25, "unexpected end-of-file" },
+        // i8x16.shuffle with none of its 16 bytes: the same
+        .{ &.{ 0x00, 0xfd, 0x0d }, error.UnexpectedEof, 25, "unexpected end-of-file" },
+    };
+    inline for (cases) |c| {
+        const entry = c[0].*;
+        const bytes = head ++ [_]u8{ 0x0a, entry.len + 2, 0x01, entry.len } ++ entry;
+        var m = try Module.decode(std.testing.allocator, &bytes);
+        defer m.deinit();
+        try std.testing.expectError(c[1], validate(std.testing.allocator, &m));
+        const s = lastFailureSite();
+        try std.testing.expectEqual(@as(?u32, c[2]), s.offset);
+        var buf: [64]u8 = undefined;
+        try std.testing.expectEqualStrings(c[3], s.decodeWords(c[1], &buf).?);
     }
 }

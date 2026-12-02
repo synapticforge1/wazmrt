@@ -865,9 +865,11 @@ fn diagnose(err: anyerror, site: root.FailureSite) ?*Error {
         if (site.func_index) |fi| {
             return errorf("Invalid input WebAssembly code at offset {d} (function {d}): {s}", .{ off, fi, reason });
         }
-        return errorf("Invalid input WebAssembly code at offset {d}: {s}", .{ off, @errorName(err) });
+        return errorf("Invalid input WebAssembly code at offset {d}: {s}", .{ off, reason });
     }
-    return errorf("invalid module: {s}", .{@errorName(err)});
+    // No offset: still wasmtime's words where there are some, as in the branches above (review:
+    // this one alone printed the bare error name).
+    return errorf("invalid module: {s}", .{site.controlWords(err) orelse @errorName(err)});
 }
 
 /// Would `wazmrt_module_new` succeed? No allocation survives, no module is produced.
@@ -3025,6 +3027,9 @@ test "config: the three former constants are now accepted and applied" {
     const cfg = wazmrt_config_new().?;
     defer wazmrt_config_delete(cfg);
     wazmrt_config_set_max_gc_objects(cfg, 1000);
+    // Review BASIC-4: the GC byte ceiling (contract v43) reaches the instance too; 0 leaves it unchanged.
+    wazmrt_config_set_max_gc_bytes(cfg, 4096);
+    wazmrt_config_set_max_gc_bytes(cfg, 0);
     wazmrt_config_set_max_exception_boxes(cfg, 2000);
     wazmrt_config_set_max_call_depth(cfg, 64);
 
@@ -3033,6 +3038,7 @@ test "config: the three former constants are now accepted and applied" {
     defer wazmrt_engine_delete(e);
     try testing.expect(cerr == null);
     try testing.expectEqual(@as(usize, 1000), e.max_gc_objects);
+    try testing.expectEqual(@as(u64, 4096), e.max_gc_bytes);
     try testing.expectEqual(@as(usize, 2000), e.max_exn_boxes);
     try testing.expectEqual(@as(usize, 64), e.max_call_depth);
 
@@ -3049,6 +3055,7 @@ test "config: the three former constants are now accepted and applied" {
     // The ceiling reached the interpreter, which is the only place it can do any work.
     const slot = s.instances.items[0];
     try testing.expectEqual(@as(usize, 1000), slot.inst.max_gc_objects);
+    try testing.expectEqual(@as(u64, 4096), slot.inst.max_gc_bytes);
     try testing.expectEqual(@as(usize, 2000), slot.inst.max_exn_boxes);
     try testing.expectEqual(@as(usize, 64), slot.inst.max_call_depth);
 }

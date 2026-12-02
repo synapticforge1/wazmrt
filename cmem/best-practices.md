@@ -1893,6 +1893,35 @@ rows by hand — the harness reads the tools' text, and a pattern is code that c
 end" offset rule, written from one example, LOWERED agreement (65% → 59%) and was taken out. —
 2026-12-01, `cmem/probes/c50-words.ts`, `open-work.md` § C50
 
+### 🎓 A scripted text edit is code: JS `String.replace` reads `$'` and `$&` in the REPLACEMENT
+
+An edit script used `s.replace(old, neu)` where `neu` held Zig source with `'$'`; JavaScript read `$'`
+as "the text after the match" and pasted the rest of `sexpr.zig` into the middle of it (+506 lines,
+a compile error). A heredoc also ate `\f` into a form-feed byte. 🔒 **Make multi-line source edits with
+the Edit tool; when a script must, use `s.split(old).join(neu)` or index-and-slice — never `replace`
+with source text — and check the line count against `git diff --stat` after.** — 2026-12-01, review
+HARD-6
+
+### 🎓 On Windows a time limit that ends `cmd.exe` does NOT end what cmd started
+
+`spawnSync`'s `timeout` killed the `cmd.exe` that `spawn.ts` runs every child through, on time — and
+the program cmd had started ran on (a `bun -e` sleeper outlived it and held its folder locked; the test
+suite's cleanup failed EBUSY). 🔒 **Prove a kill by an effect the child would have, not by the call
+returning: the test lets the child write a file after the limit and asserts the file never appears.**
+And a PowerShell pipeline (`… | ForEach-Object { taskkill … | Out-Null }`) exits 0 whatever taskkill
+or the query returned: track `$LASTEXITCODE`, use `-ErrorAction Stop` inside `try`/`catch { exit 1 }`.
+Three re-review rounds were needed to make the "ended" message honest. — 2026-12-01, review HARD-1,
+RR1-H2, RR2-N2, RR3-NF1
+
+### 🎓 A cache that replaces an O(N²) scan must be measured on the shapes it can LOSE on
+
+HARD-7's name index (8 slots, round-robin) fixed one long list and lost 2.8× when more than 8 long
+lists were read in turn; its per-list successor lost 2.4× on 100,000 lists each read once. Each was
+found only by a re-reviewer generating shapes against the old build. 🔒 **Before claiming a speed-up,
+time the old and new builds on: one list, many lists in turn, many short-lived lists read once, and
+lists read just past any threshold — and keep the output byte-compare with the old build.** —
+2026-12-01, review HARD-7, RR1-H1, RR2-N1
+
 ---
 
 ## 7. ★ The workspace's convergent rules — ADOPTED 2026-10-23 (letter H6)

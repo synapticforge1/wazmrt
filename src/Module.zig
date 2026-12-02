@@ -324,6 +324,14 @@ pub const Error = types.DecodeError || std.mem.Allocator.Error;
 /// without them, memory grew 5–83 times the module's size. Functions, tables, globals and tags
 /// count their WHOLE index space, imports included. Not enforced, as on wasmrt: names, memory
 /// count, subtype depth, supertype count, typed-select and `br_table` counts.
+/// Add one import's or export's share to the running effective type size, refused at the ENTRY that
+/// takes it to `decode_limits.effective_type_size` or more — where wasmtime names it (review BASIC-2;
+/// measured: the 1,000th of 1,000 imports, the 500th export after 500 imports).
+fn addTypeSize(d: *Decoder, entry_at: usize, t: Extern) Error!void {
+    d.type_size += externTypeSize(t);
+    if (d.type_size >= decode_limits.effective_type_size) return failAt(d, entry_at, error.EffectiveTypeSizeTooLarge);
+}
+
 /// One import's or export's share of the effective type size (`decode_limits.effective_type_size`).
 fn externTypeSize(t: Extern) usize {
     return switch (t) {
@@ -362,6 +370,8 @@ const Decoder = struct {
     /// The function section's count, and whether a code section was read (C50 stage C).
     defined_funcs: u32 = 0,
     seen_code: bool = false,
+    /// The running effective type size of the imports and exports (the module counts 1; review BASIC-2).
+    type_size: usize = 1,
     a: std.mem.Allocator,
     comp_types: []const CompType = &.{},
     supertypes: []const ?u32 = &.{},
@@ -451,7 +461,13 @@ fn refusalWords(dg: Diagnostic, err: anyerror, bytes: []const u8, buf: []u8) ![]
             try p(buf, "type index {d} is not a function type", .{dg.value})
         else
             try p(buf, "invalid leading byte (0x{x}) for type", .{at orelse 0}),
-        error.UnknownExternKind => try p(buf, "invalid leading byte (0x{x}) for external kind", .{at orelse 0}),
+        // An element segment's elemkind: a byte that names another external kind gets wasm-tools'
+        // own words for it (0x01–0x04 and 0x20, its exact-function kind; review HARD-2).
+        error.UnknownExternKind => if (dg.section == .element and at != null and
+            ((at.? >= 0x01 and at.? <= 0x04) or at.? == 0x20))
+            "only the function external type is supported in elem segment"
+        else
+            try p(buf, "invalid leading byte (0x{x}) for external kind", .{at orelse 0}),
         error.IndexOutOfRange => switch (dg.what) {
             .type_index => try p(buf, "unknown type {d}: type index out of bounds", .{dg.value}),
             .export_func => try p(buf, "unknown function {d}: exported function index out of bounds", .{dg.value}),
@@ -484,6 +500,7 @@ fn refusalWords(dg: Diagnostic, err: anyerror, bytes: []const u8, buf: []u8) ![]
         error.EffectiveTypeSizeTooLarge => "effective type size exceeds the limit of 1000000",
         error.FunctionCodeMismatch => "function and code section have inconsistent lengths",
         error.MissingCodeSection => "function section has non-zero count but code section is absent",
+        error.DataCountMismatch => "data count and data section have inconsistent lengths",
         else => @errorName(err),
     };
 }
@@ -658,16 +675,12 @@ fn decodeInner(gpa: std.mem.Allocator, r: *Reader, err_at: *?usize, note: *Diagn
     if (d.defined_funcs != 0 and !d.seen_code) return failAt(&d, r.offset(), error.MissingCodeSection);
     // 🔒 C50 item 2 (contract v44): the EFFECTIVE TYPE SIZE of the imports and exports — a function
     // or tag counts 2 + params + results, anything else 1, the module itself 1 — is refused at
-    // `decode_limits.effective_type_size` or more (wasmtime's rule, as wasmrt 3.0.0 applies it).
-    {
-        var size: usize = 1;
-        for (imports) |imp| size += externTypeSize(imp.type);
-        for (exports) |e| size += externTypeSize(e.type);
-        if (size >= decode_limits.effective_type_size) return error.EffectiveTypeSizeTooLarge;
-    }
+    // `decode_limits.effective_type_size` or more. Checked as each entry is read (`addTypeSize`),
+    // so the refusal names the entry that crosses it, as wasmtime does (review BASIC-2).
 
     // If present, the data-count section must equal the data-segment count (§5.5.16).
-    if (data_count) |dc| if (dc != data.len) return error.DataCountMismatch;
+    // Refused at the module's END, as wasmtime names it (review BASIC-1).
+    if (data_count) |dc| if (dc != data.len) return failAt(&d, r.offset(), error.DataCountMismatch);
 
     return .{
         .arena = arena,
@@ -1243,6 +1256,10 @@ fn readLimits(r: *Reader, comptime allow_page_size: bool) Error!Limits {
 
 fn readTableType(r: *Reader, kinds: []const CompKind) Error!TableType {
     const element = try readValType(r, kinds);
+    // 🔒 A table's element type is a REFERENCE type (§5.3.10). A numeric or vector type was accepted
+    // and the module validated (review BASIC-3, present since before 5.0.1); wasmtime refuses it as
+    // "malformed reference type", at the type's byte (the read's mark).
+    if (!element.isRef()) return error.BadValType;
     const limits = try readLimits(r, false);
     // A table may be 64-bit (memory64 proposal, "table64" half — the index type
     // sits in the same limits-flag bit as a memory's). It may never be SHARED:
@@ -1634,6 +1651,9 @@ fn decodeCompType(d: *Decoder, r: *Reader) Error!CompType {
 fn prescanTypeKinds(a: std.mem.Allocator, r: *Reader) Error![]const CompKind {
     var kinds: std.ArrayList(CompKind) = .empty;
     var nrec = try r.readVarU32();
+    // The COUNT is refused where it stands, as wasmtime names it (review BASIC-2); a count within the
+    // limit whose rec groups hold more types is still refused per type, by `scanSubType`.
+    if (nrec > decode_limits.types) return error.TooManyTypes;
     while (nrec > 0) : (nrec -= 1) {
         if (try r.peekByte() == 0x4e) {
             _ = try r.readByte();
@@ -1795,6 +1815,7 @@ fn decodeImportSection(d: *Decoder, r: *Reader) Error![]const Import {
             },
             else => return error.UnknownExternKind,
         };
+        try addTypeSize(d, entry_at, imp.type);
     }
     return list;
 }
@@ -1884,6 +1905,7 @@ fn decodeExportSection(d: *Decoder, r: *Reader) Error![]const Export {
         }
         e.index = try r.readVarU32();
         e.type = exportedType(d, kind, e.index) catch |err| return failAt(d, entry_at, err);
+        try addTypeSize(d, entry_at, e.type);
     }
     return list;
 }
@@ -1984,6 +2006,7 @@ fn decodeElementSection(d: *Decoder, r: *Reader) Error![]const Element {
     if (count > decode_limits.element_segments) return error.TooManyElementSegments;
     const list = try d.a.alloc(Element, count);
     for (list) |*e| {
+        const seg_at = r.offset(); // an over-long item list names its SEGMENT, as wasmtime (review BASIC-2)
         const flags = try r.readVarU32();
         // 🚨 **Flags 0–7 only** (§5.5.12; 2026-10-24). The bits below were read and nothing above
         // them was refused, so a segment was decoded as `flags & 7`: flags `8` with a valid flags-0
@@ -2002,8 +2025,10 @@ fn decodeElementSection(d: *Decoder, r: *Reader) Error![]const Element {
         if (e.mode == .active) e.offset_expr = try readConstExprBytes(d.a, r);
         if (flags & 0b100 == 0) {
             // Func-index form. Non-flag-0 variants carry a leading elemkind byte.
-            if (flags != 0) _ = try r.readByte(); // elemkind (0x00 = funcref)
-            e.funcs = try readFuncVec(d.a, r);
+            // elemkind: 0x00 (funcref) is the only one; any other byte is refused there, as
+            // wasm-tools does ("invalid leading byte … for external kind"; review HARD-2).
+            if (flags != 0 and try r.readByte() != 0x00) return error.UnknownExternKind;
+            e.funcs = readFuncVec(d.a, r) catch |err| return if (err == error.TooManyElementItems) failAt(d, seg_at, err) else err;
             // §5.5.12 gives forms 0–3 the type `(ref func)` — NON-nullable — not
             // `funcref`: each entry expands to `ref.func y`, which can never be
             // null. Only form 4 defaults to nullable `funcref`. Recording them
@@ -2015,7 +2040,7 @@ fn decodeElementSection(d: *Decoder, r: *Reader) Error![]const Element {
         } else {
             // Const-expr form. Non-flag-4 variants carry a leading reftype byte.
             if (flags != 4) e.elem_type = try readValType(r, d.type_kinds);
-            e.exprs = try readExprVec(d.a, r);
+            e.exprs = readExprVec(d.a, r) catch |err| return if (err == error.TooManyElementItems) failAt(d, seg_at, err) else err;
         }
     }
     return list;
@@ -2674,4 +2699,101 @@ test "C50 stage C: a bad local type behind a large group count is refused where 
     var diag: Diagnostic = .{};
     try std.testing.expectError(error.BadValType, decodeDiag(std.testing.allocator, &bytes, &diag));
     try std.testing.expectEqual(@as(usize, 25), diag.offset);
+}
+
+// 🔒 Review BASIC-1: a data count that differs from the data section's segments is refused at the
+// module's END in wasmtime's words (`wasm-tools validate` 1.263: offset 22 on these bytes).
+test "review BASIC-1: a data count mismatch, in wasmtime's words at the module's end" {
+    // a memory; data count 2; one passive data segment of 1 byte
+    const bytes = types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++ [_]u8{ 0x05, 0x03, 0x01, 0x00, 0x01 } ++
+        [_]u8{ 0x0c, 0x01, 0x02 } ++ [_]u8{ 0x0b, 0x04, 0x01, 0x01, 0x01, 0x00 };
+    var diag: Diagnostic = .{};
+    try std.testing.expectError(error.DataCountMismatch, decodeDiag(std.testing.allocator, &bytes, &diag));
+    try std.testing.expectEqual(@as(usize, 22), diag.offset);
+    var buf: [160]u8 = undefined;
+    try std.testing.expectEqualStrings("data count and data section have inconsistent lengths", diag.words(error.DataCountMismatch, &bytes, &buf));
+}
+
+// 🔒 Review BASIC-2 (2026-12-01): limit refusals name the byte wasmtime names (each measured against
+// `wasm-tools validate` 1.263): a type COUNT at the count; an element segment's item list at the
+// SEGMENT's start; the effective type size at the import / export ENTRY that crosses it.
+test "review BASIC-2: limit refusals name wasmtime's offset" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const T = limit_test;
+    const L = decode_limits;
+    const at = struct {
+        fn f(bytes: []const u8, want: Error) !usize {
+            var diag: Diagnostic = .{};
+            try std.testing.expectError(want, decodeDiag(std.testing.allocator, bytes, &diag));
+            return diag.offset;
+        }
+    }.f;
+    // 1,000,001 types: at the count, which follows the section id and its 4-byte size (offset 13).
+    try std.testing.expectEqual(@as(usize, 13), try at(try T.module(a, &.{.{ 1, try T.vec(a, L.types + 1, &.{ 0x60, 0x00, 0x00 }) }}), error.TooManyTypes));
+    // 10,000,001 element items: at the segment (type 8–13, function 14–17, element id 18, size 19–22,
+    // count 23, the segment from 24).
+    var elem: std.ArrayList(u8) = .empty;
+    try elem.appendSlice(a, &.{ 0x01, 0x01, 0x00 });
+    try elem.appendSlice(a, try T.vec(a, L.element_items + 1, &.{0x00}));
+    try std.testing.expectEqual(@as(usize, 24), try at(try T.module(a, &.{
+        .{ 1, &.{ 0x01, 0x60, 0x00, 0x00 } }, .{ 3, &.{ 0x01, 0x00 } }, .{ 9, elem.items },
+    }), error.TooManyElementItems));
+    // 1,000 imports of a 998-param type (1,000 each): the 1,000th takes the size to 1,000,001 — refused at
+    // THAT entry's start.
+    var ty: std.ArrayList(u8) = .empty;
+    try ty.appendSlice(a, &.{ 0x01, 0x60 });
+    try T.leb(&ty, a, 998);
+    for (0..998) |_| try ty.append(a, 0x7f);
+    try ty.append(a, 0x00);
+    const imp = [_]u8{ 0x01, 'm', 0x01, 'f', 0x00, 0x00 };
+    const bytes = try T.module(a, &.{ .{ 1, ty.items }, .{ 2, try T.vec(a, 1000, &imp) } });
+    const imports_at = 8 + 1 + 2 + ty.items.len + 1 + 2 + 2; // header, type section, import id + size + count
+    try std.testing.expectEqual(imports_at + 999 * imp.len, try at(bytes, error.EffectiveTypeSizeTooLarge));
+}
+
+// 🔒 Review BASIC-3: a table's element type must be a reference type — in the table section and in a
+// table import. An `i32` / `v128` table validated before; wasm-tools 1.263: "malformed reference type".
+test "review BASIC-3: a table of a numeric or vector type is refused" {
+    const h = types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 };
+    const cases = [_]struct { []const u8, usize }{
+        .{ &(h ++ [_]u8{ 0x04, 0x04, 0x01, 0x7f, 0x00, 0x01 }), 11 }, // (table 1 i32)
+        .{ &(h ++ [_]u8{ 0x02, 0x09, 0x01, 0x01, 'm', 0x01, 't', 0x01, 0x7b, 0x00, 0x01 }), 16 }, // an imported v128 table
+    };
+    for (cases) |c| {
+        var diag: Diagnostic = .{};
+        try std.testing.expectError(error.BadValType, decodeDiag(std.testing.allocator, c[0], &diag));
+        try std.testing.expectEqual(c[1], diag.offset);
+        var buf: [160]u8 = undefined;
+        try std.testing.expectEqualStrings("malformed reference type", diag.words(error.BadValType, c[0], &buf));
+    }
+    // ...and a funcref table still decodes.
+    var m = try Module.decode(std.testing.allocator, &(h ++ [_]u8{ 0x04, 0x04, 0x01, 0x70, 0x00, 0x01 }));
+    m.deinit();
+}
+
+test "review HARD-2: an element segment's elemkind byte must be 0x00, refused at that byte in wasm-tools' words" {
+    const h = types.magic ++ [_]u8{ 0x01, 0x00, 0x00, 0x00 } ++
+        [_]u8{ 0x01, 0x04, 0x01, 0x60, 0x00, 0x00 } ++ [_]u8{ 0x03, 0x02, 0x01, 0x00 }; // type ()->(); func 0
+    const code = [_]u8{ 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b };
+    const other = "only the function external type is supported in elem segment";
+    const cases = [_]struct { u8, []const u8 }{
+        .{ 0x01, other },                                          .{ 0x04, other }, .{ 0x20, other },
+        .{ 0x05, "invalid leading byte (0x5) for external kind" }, .{ 0xff, "invalid leading byte (0xff) for external kind" },
+    };
+    for (cases) |c| {
+        // flags 1 (passive) and 3 (declarative): `flags kind 1 func0`; the kind byte is at offset 22.
+        for ([_]u8{ 0x01, 0x03 }) |flags| {
+            const bytes = h ++ [_]u8{ 0x09, 0x05, 0x01, flags, c[0], 0x01, 0x00 } ++ code;
+            var diag: Diagnostic = .{};
+            try std.testing.expectError(error.UnknownExternKind, decodeDiag(std.testing.allocator, &bytes, &diag));
+            try std.testing.expectEqual(@as(usize, 22), diag.offset);
+            var buf: [160]u8 = undefined;
+            try std.testing.expectEqualStrings(c[1], diag.words(error.UnknownExternKind, &bytes, &buf));
+        }
+    }
+    // 0x00 (funcref) still decodes.
+    var m = try Module.decode(std.testing.allocator, &(h ++ [_]u8{ 0x09, 0x05, 0x01, 0x01, 0x00, 0x01, 0x00 } ++ code));
+    m.deinit();
 }

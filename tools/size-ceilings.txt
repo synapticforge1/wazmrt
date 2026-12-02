@@ -1291,6 +1291,12 @@
 # the missing code section refused at decode (two errors and their words), the local groups read one
 # by one into a growing list, and `FailureSite.controlWords` with its offset. The lib keeps measured − 22.
 
-wazmrt.exe  1062400
-wazmrt.lib  1105824
-wazmrt.dll  953856
+# 2026-12-01 — **review fixes** (H37 review of v5.0.1..a0dec9b, branch `review-2026-12-01`).
+# **exe +2,560, lib +4,336, dll +2,560**, measured in this directory with `zig build size
+# -Doptimize=small`. What bought the bytes: HARD-7's `NameIndex` (a hashed `$name` index per name list in the
+# assembler), HARD-6's UTF-8 check of `.wat` / `.wast` source, HARD-2's elemkind refusal and its words,
+# HARD-5's same-file check in `wazmrt wat -o`, and one line of `--help`. The lib keeps measured − 22.
+
+wazmrt.exe  1064960
+wazmrt.lib  1110160
+wazmrt.dll  956416

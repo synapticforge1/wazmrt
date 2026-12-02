@@ -73,9 +73,12 @@ except for a security fix that closes a fail-open, which the owner may ship as a
 | next (unreleased) | `--max-memory` / `--max-table-elems` are checked as a TOTAL at `memory.grow` / `table.grow` (they were checked per memory or table there), and `--max-memory` now counts table entries at 8 bytes each: a run can refuse a grow or a module that `5.0.1` allowed | raise `--max-memory` by 8 bytes per table entry the module uses |
 | next (unreleased) | GC objects are limited to 256 MiB of notional bytes (`--max-gc-bytes`), beside the 16 Mi object limit | raise it with `--max-gc-bytes <size>` |
 | next (unreleased) | with `multi-memory` off, a `memory.size` / `memory.grow` memory index in more than one byte, and a load or store whose memarg carries flag `0x40`, are refused (they are multi-memory's encodings; wasm-tools and wasmrt refuse them) | add `multi-memory`, or emit the single byte `0x00` and a memarg without the flag |
-| next (unreleased) | a decode refusal is worded as wasmtime words it, at its byte offset: the C ABI's error string reads `decode failed at offset N: <words>` (it was `failed to decode module: <ErrorName>`), e.g. `decode failed at offset 13: invalid value type`; the CLI prints `error: cannot decode '<path>': decode failed at offset N: <words>`; a function body that does not decode reads the same in the C ABI and `validation: FAILED at offset N (function k): <words>` on the CLI. Error NAMES no longer appear in these strings | do not parse the string for an error name; the offset and words are for people |
+| next (unreleased) | a decode refusal is worded as wasmtime words it, at its byte offset: the C ABI's error string reads `decode failed at offset N: <words>` (it was `failed to decode module: <ErrorName>`), e.g. `decode failed at offset 13: invalid value type`; the CLI prints `error: cannot decode '<path>': decode failed at offset N: <words>`; a function body that does not decode reads the same in the C ABI and `validation: FAILED at offset N (function k): <words>` on the CLI. A refusal with no wasmtime counterpart keeps wazmrt's error name | do not parse the string for an error name; the offset and words are for people |
 | next (unreleased) | a code section whose count differs from the function section's, and a function section with no code section, are refused when the module is DECODED (`decode failed at offset N: function and code section have inconsistent lengths` / `… code section is absent`), as wasmtime does; they were validation failures (`CountMismatch`). The verdict is unchanged | none: such a module was never valid |
 | next (unreleased) | an `atomic.fence` whose reserved byte is not `0x00` is refused when decoded (it was read and ignored; wasmrt refuses it too) | emit `atomic.fence` with the byte `0x00` |
+| next (unreleased) | a table whose element type is not a reference type (`malformed reference type`), and an element segment (flags 1–3) whose elemkind byte is not `0x00` (`invalid leading byte … for external kind`, or `only the function external type is supported in elem segment`), are refused when decoded; both were accepted, and the spec calls both malformed | emit a reference-typed table and the elemkind `0x00` |
+| next (unreleased) | a `.wat` / `.wast` source that is not UTF-8 is refused (`InvalidUtf8`), and so is a non-ASCII character outside a string or comment (`IllegalCharacter`): `$é`, and a UTF-8 byte-order mark at the top of the file, which was skipped. wasm-tools refuses all of them | save the file as UTF-8 without a BOM; write a non-ASCII name as a quoted id, `$"é"` |
+| next (unreleased) | `wazmrt wat x.wat -o x.wat` (the output naming the input, by any spelling) is refused; it replaced the text with the binary | name a different output file |
 | next (unreleased) | a module past an implementation limit is refused when it is decoded: 1,000,000 types, functions, imports, exports, globals or tags; 100,000 tables, element or data segments; 1,000 params or results per type; 10,000 struct fields or `try_table` catches; 7,654,321-byte function bodies; 10,000,000 items in one element segment; an import + export type size of 1,000,000 (the same limits as wasmrt and wasmtime) | none: such a module cannot be loaded; split it |
 | `5.0.0` | a table INITIALIZER (`(table 1 funcref (ref.null func))`, binary `0x40 0x00 …`) needs `function-references` (binaryang D2 2.2.0's encoding rule); it was accepted under every `--features` list, `-all` and `mvp` included. Its expression is now feature-gated like any other constant expression | add `function-references` to an explicit `--features` list (`wasm3` and `all` include it), or declare the table without an initializer and fill it with an element segment |
 | `4.0.0` | value types follow binaryang D2 2.2.0's type rule (wasm-tools'): the GC types (`anyref`, `eqref`, `i31ref`, struct, array, the bottoms, and their `(ref …)` forms) and `exnref` need `reference-types` as well as `gc` / `exceptions`; and `(ref func)` / `(ref extern)` need `function-references` even with `gc` on (gc stands in only for a concrete `(ref $t)`) | add `reference-types` (or `function-references`) to an explicit `--features` list; presets `wasm2` and up already include `reference-types` |
@@ -341,12 +344,16 @@ past the cap is refused with `TableLimitExceeded` rather than allocating tens of
 gigabytes from a few bytes of source.
 
 Guests using the GC proposal have a second ceiling: wazmrt allocates GC objects
-without collecting them (they live until the instance is dropped), so a module
-is limited to **16 Mi live objects** and **256 MiB of GC objects**, counted as an
-8-byte header per object plus each field's declared width (an `i8` array of 1,000
-is 1,008 bytes; set it with `--max-gc-bytes <size>`). One that allocates past
-either traps with `GcHeapExhausted` before the object is allocated, rather than
-consuming the host's memory. Exceptions boxed by
+without collecting them (they live until the instance is dropped), so an instance
+may allocate **16 Mi GC objects** and **256 MiB of GC objects** over its whole
+life, counted as an 8-byte header per object plus each field's declared width (an
+`i8` array of 1,000 is 1,008 bytes; set it with `--max-gc-bytes <size>`). Both
+count every object ever allocated, not the ones still reachable: an object the
+guest has dropped is not given back, so a long-lived instance that allocates
+steadily reaches the limit even when it holds little at any one time. Past
+either, the allocation traps with `GcHeapExhausted` before the object is
+allocated, rather than consuming the host's memory; the instance gets nothing
+back afterwards, so only a new instance starts again from zero. Exceptions boxed by
 `catch_ref` are bounded the same way, per call.
 
 Guest recursion is limited to **512 nested calls**, after which the call traps
@@ -644,6 +651,17 @@ independent.
 [`tests/capi_smoke.c`](tests/capi_smoke.c) for a complete one, and
 [`examples/bun_ffi_capi.mjs`](examples/bun_ffi_capi.mjs) for the same thing
 over FFI from a host language.
+
+## Privacy
+
+wazmrt collects nothing and sends nothing: it has no network code, no telemetry
+and no update check. Neither the command line nor the C ABI reads any of the
+host's environment variables. What it reads from disk is what you name (the
+module, the `--dir` / `--ro-dir` directories, the `--pins` file) plus, when
+verification is on, the fixed pin-database paths (`C:\ProgramData\wazmrt\pins`
+or `/etc/wazmrt/pins`, and the wasmtk and wasmrt paths beside them). A guest
+sees only the arguments after the module, the variables you give with `--env`,
+and the directories you preopen.
 
 ## License
 

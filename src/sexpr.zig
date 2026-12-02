@@ -122,7 +122,16 @@ pub const Error = error{
     /// is not a delimiter. Widening it is a separate change with a real blast radius (every
     /// `.wat` input in existence goes through that loop), so it is recorded as an observation
     /// rather than smuggled in behind an annotations feature. See `roadmap.md` Track A.
+    /// (Review HARD-6, 2026-12-01, widened it for NON-ASCII bytes only: one in a keyword, number
+    /// or id — `$é`, a byte-order mark — is this error too, as wasm-tools refuses it. Control
+    /// bytes outside annotations are still not checked.)
     IllegalCharacter,
+    /// The source is not UTF-8 (review HARD-6, 2026-12-01). §6.2 reads source text as UTF-8;
+    /// wasm-tools refuses such a file before lexing ("input bytes aren't valid utf-8"). A raw
+    /// non-UTF-8 byte in a comment, name or string used to pass through, and in a name the
+    /// assembler then wrote a module its own decoder refuses ("malformed UTF-8 encoding").
+    /// Escapes (a string `"\ff"`) still write any byte: the source spells them in ASCII.
+    InvalidUtf8,
 } || std.mem.Allocator.Error;
 
 /// Cap on `(`-nesting. Real `.wat`/`.wast` nests a few dozen deep at most; this
@@ -149,6 +158,7 @@ pub fn parseAllWithLines(
     src: []const u8,
     lines: ?*std.ArrayList(u32),
 ) Error![]const Sexpr {
+    if (!std.unicode.utf8ValidateSlice(src)) return error.InvalidUtf8;
     var p: Parser = .{ .src = src, .a = a };
     var forms: std.ArrayList(Sexpr) = .empty;
     // Walked forward with `pos` rather than recounting from 0 each form, so a
@@ -246,6 +256,10 @@ const Parser = struct {
                     break :blk error.ReservedToken;
                 }
                 if (at.len == 1 and at[0] == '$') break :blk error.EmptyIdentifier;
+                // A keyword, number or id is ASCII (§6.2.1 idchar); a non-ASCII character outside a
+                // string or comment starts no token. `$é` used to assemble as an id (review HARD-6;
+                // wasm-tools: "unexpected character" / "empty identifier").
+                for (at) |c| if (c >= 0x80) break :blk error.IllegalCharacter;
                 break :blk .{ .atom = at };
             },
         };
@@ -704,7 +718,7 @@ test "custom-annotations: the four rules that SURVIVE inside an annotation" {
     //     asserted MALFORMED; every bare 0x80–0xff byte likewise.
     for ([_][]const u8{
         "(@a \x00)", "(@a \x08)", "(@a \x0b)", "(@a \x1f)", "(@a \x7f)",
-        "(@a \x80)",  "(@a \xff)", "(@a Hei\xc3\x9fe)", // the last is valid UTF-8 and still illegal
+        "(@a Hei\xc3\x9fe)", // valid UTF-8 and still illegal
     }) |src| {
         std.testing.expectError(error.IllegalCharacter, parseAll(a, src)) catch |e| {
             std.debug.print("char rule missed: {any}\n", .{src});
@@ -715,9 +729,14 @@ test "custom-annotations: the four rules that SURVIVE inside an annotation" {
     for ([_][]const u8{ "(@a \x09)", "(@a \x0a)", "(@a \x0d)", "(@a \x20)" }) |src| {
         _ = try parseAll(a, src);
     }
-    // An annotation id given as a string carries the IDENTIFIER utf-8 rule, not the permissive
-    // string one.
-    try std.testing.expectError(error.BadIdentifier, parseAll(a, "(@\"\xef\")"));
+    // A bare 0x80–0xff byte is not UTF-8, so since review HARD-6 the whole source is refused
+    // before lexing (`InvalidUtf8`) — still malformed, now one error earlier. That includes an
+    // annotation id given as a string with such a byte (it was `BadIdentifier`).
+    for ([_][]const u8{ "(@a \x80)", "(@a \xff)", "(@\"\xef\")" }) |src| {
+        try std.testing.expectError(error.InvalidUtf8, parseAll(a, src));
+    }
+    // An ESCAPED byte in an annotation id still meets the identifier UTF-8 rule.
+    try std.testing.expectError(error.BadIdentifier, parseAll(a, "(@\"\\ef\")"));
 }
 
 test "custom-annotations did NOT relax the lexer outside annotations (regression)" {
@@ -739,4 +758,21 @@ test "custom-annotations did NOT relax the lexer outside annotations (regression
     // scope limit, not an oversight. Widening it would touch every `.wat` in existence; it is
     // recorded in `Error.IllegalCharacter` and in roadmap Track A as a separate decision.
     _ = try parseAll(a, "(module \x01)");
+}
+
+test "review HARD-6: the source must be UTF-8, and a keyword, number or id is ASCII" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // Not UTF-8 anywhere — a comment, a block comment, an id, a string, an annotation: refused
+    // before lexing, as wasm-tools does ("input bytes aren't valid utf-8").
+    for ([_][]const u8{
+        "(module ;; caf\xe9\n)",           "(module (; \xff ;))",             "(module (func $a\xe9))",
+        "(module (func (export \"\xe9\")))", "(module (@a \xc3\xa9) (@b \xe9))", "(module \xc3)",
+    }) |src| try std.testing.expectError(error.InvalidUtf8, parseAll(a, src));
+    // Valid UTF-8 but not ASCII outside a string or comment: `$é`, a bare `é`, a byte-order mark.
+    for ([_][]const u8{ "(module (func $\xc3\xa9))", "(module \xc3\xa9)", "\xef\xbb\xbf(module)" }) |src|
+        try std.testing.expectError(error.IllegalCharacter, parseAll(a, src));
+    // Non-ASCII UTF-8 in a comment, a string or a quoted id is fine, and an escape writes any byte.
+    _ = try parseAll(a, "(module ;; caf\xc3\xa9\n (; \xc3\xa9 ;) (func (export \"\xc3\xa9\")) (func $\"\xc3\xa9\") (data \"\\ff\"))");
 }
