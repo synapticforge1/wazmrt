@@ -360,7 +360,11 @@ Waiting).
   the ★ block to `best-practices-shared.md`; `interop.md`'s owner is the owner's call.
 - **H37 — NOT started; it REPLACES H35.** Items (a)–(f) (`STATE.md` § Next). 🗓️ Owner: finish
   round 12 first, or carry its open issues into H37's review; and the test steps leaving CI (e).
-- **H10 — no wazmrt answer in its letter yet**, though wazmrt's side is done (below): answer it.
+- **H10 — ANSWERED, nothing open on wazmrt's side** (2026-11-19; re-measured and answered again 2026-12-04, that
+  answer uncommitted in the workspace). The 2026-12-04 re-run found `zig build definitions` failing on the version
+  label only (binaryang 4.2.0, the copy 3.0.4; D1 / D2 / D3 unchanged, same hashes): regenerated in its own
+  commit, `35c5a56`; the check passes. ⚠️ The gate is not in CI (it needs a binaryang checkout), so a label can
+  drift unseen again — run `zig build definitions` when binaryang moves.
 
 **2026-11-27 (owner: "check the workspace for answers from binaryang", then "yes" to reading C50 / C51):**
 
