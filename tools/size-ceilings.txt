@@ -1371,6 +1371,14 @@
 # probe after `exact`, the registry's errdefer. **exe +1,536, lib +436, dll +0**, measured in this directory
 # with `zig build size -Doptimize=small` (lib 1,128,658 → 1,129,094). The lib keeps measured − 22 (graded in CI).
 
-wazmrt.exe  1079808
-wazmrt.lib  1129072  ci
+# 2026-12-04 — **re-review round 10** (owner: "re-review"): the CLI's WASI path runs the start function,
+# `proc_exit`'s `n & 0xff`, the guest's stderr buffered again, `pin --db` checked, the round-trip check's
+# `ref.func` items. **exe −1,024, lib −28, dll +0** — LOWERED, measured in this directory with
+# `zig build size -Doptimize=small` (lib 1,129,094 → 1,129,066): `@truncate` replaced a checked cast and its
+# fallback, and the exe crossed a 512-byte boundary down. The lib keeps measured − 22 (graded in CI).
+# Then R10-8 (owner: "align with wasmtime"): `pin <dir>` exits 1 when it skipped a file. **exe −512 more**
+# (1,078,784 → 1,078,272), LOWERED; lib and dll unchanged (the CLI is not in them).
+
+wazmrt.exe  1078272
+wazmrt.lib  1129044  ci
 wazmrt.dll  969216

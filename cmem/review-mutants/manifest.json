@@ -29,6 +29,7 @@
   "mutants-r14-c-github.json": { "file": "tools/release/github.ts", "tests": "tools/release/github.test.ts", "commit": "current" },
   "mutants-r14-c-push.json": { "file": "tools/release/push.ts", "tests": "tools/release/scripts.test.ts", "commit": "current" },
   "mutants-r14-c-spawn.json": { "file": "tools/release/spawn.ts", "tests": "tools/release/spawn.test.ts", "commit": "current" },
+  "mutants-r22-round10.json": { "file": "src/main.zig, wasi.zig, wat.zig (named per mutant)", "tests": "zig build test — run with: bun cmem/probes/zig-mutants.ts . cmem/review-mutants/mutants-r22-round10.json", "commit": "current" },
   "mutants-r21-round9.json": { "file": "src/capi.zig, wasi.zig, interp.zig, main.zig, wat.zig, Module.zig, opcode.zig (named per mutant)", "tests": "zig build test — run with: bun cmem/probes/zig-mutants.ts . cmem/review-mutants/mutants-r21-round9.json", "commit": "current" },
   "mutants-r20-roundtrip.json": { "file": "src/wat.zig (named per mutant)", "tests": "zig build test — run with: bun cmem/probes/zig-mutants.ts . cmem/review-mutants/mutants-r20-roundtrip.json", "commit": "current" },
   "mutants-r19-round8.json": { "file": "src/features.zig, interp.zig, capi.zig, Module.zig, Reader.zig, main.zig (named per mutant)", "tests": "zig build test — run with: bun cmem/probes/zig-mutants.ts . cmem/review-mutants/mutants-r19-round8.json", "commit": "current" },

@@ -13,6 +13,28 @@ Line numbers are hints (they drift) — the function/construct name is the durab
 
 ---
 
+## 🔧 FIXED 2026-12-04 — re-review round 10 of the H37 review
+
+Each fix has a test and a mutant (`review-mutants/mutants-r22-round10.json`, 10 caught) except two with no unit seam
+(the `(exit N)` note's write failure, `wasi`'s export list on stderr), re-run by hand. Full record:
+`review-issues.md` § round 10.
+
+- **The CLI's WASI path never ran a module's START function** (basic F1; older than the review): `runWasi` called
+  `_start` only, so a `(start …)` function's output never appeared and its `proc_exit` was lost. wasmtime, the
+  C ABI and the wast runner run it. Fix: `runStart` first; a `proc_exit` there ends the run with its status.
+- **`proc_exit(256)` exited 1** (basic F2): a checked cast with a fallback; §2.3 says `n & 0xff`. Fix: `@truncate`.
+- **Round-9 regressions** (hardening H1–H3): a closed stderr turned the guest's status into 1 (the `(exit N)` note's
+  write was `try`); a dead stdout made every guest stderr write fail (`fd_write` returned EIO for the OTHER stream's
+  flush); the guest's stderr was unbuffered (26× slower through a slow reader). Fixes: the note's error kept, the
+  other stream's flush error ignored there, the guest's stderr buffered and flushed by `diagOut`.
+- **The round-trip check** (basic F3, F4): four index comparisons had no test; `ref.func` items were compared by
+  count. Fix: a tamper per comparison; items compared by function index.
+- **`pin`** (basic F5, F6): a trailing `--db` with no path exited 0 and skipped the write — now an error;
+  `pin <dir>` exited 0 when it skipped files it could not assemble — now exit 1, the good files still pinned
+  (🔒 owner 2026-12-04: align with wasmtime; `wasmtime compile bad.wat` exits 1).
+
+---
+
 ## 🔧 FIXED 2026-12-04 — re-review round 9 of the H37 review
 
 Each fix has a test and a mutant (`review-mutants/mutants-r21-round9.json`, 12 caught) except two with no unit seam

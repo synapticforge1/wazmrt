@@ -39,6 +39,12 @@ pub fn main(init: std.process.Init) !void {
     // Buffered, every stderr line arrived before every stdout line still in the stdout buffer.
     var stderr_file_writer: Io.File.Writer = .initStreaming(wazmrt.stdio.stderr(), io, &.{});
     diag_writer = &stderr_file_writer.interface;
+    // The GUEST's stderr is buffered (review round 10, hardening H3): unbuffered, each guest `fd_write` was one OS
+    // write — 26x slower through a slow reader. Order still holds: `fd_write` flushes the other guest stream
+    // first, and `diagOut` flushes both guest streams before a wazmrt diagnostic.
+    var guest_err_buffer: [4096]u8 = undefined;
+    var guest_err_file_writer: Io.File.Writer = .initStreaming(wazmrt.stdio.stderr(), io, &guest_err_buffer);
+    guest_err_writer = &guest_err_file_writer.interface;
 
     const code = run(init, arena, io, out) catch |e| blk: {
         diagOut(out).print("error: {s}\n", .{@errorName(e)}) catch {};
@@ -47,7 +53,8 @@ pub fn main(init: std.process.Init) !void {
     // Flush BEFORE exiting — `std.process.exit` does not run deferred code, so a
     // buffered final line would be lost.
     out.flush() catch {};
-    const final = outputVerdict(code, stdout_file_writer.err, stderr_file_writer.err, &stderr_file_writer.interface);
+    guest_err_file_writer.interface.flush() catch {};
+    const final = outputVerdict(code, stdout_file_writer.err, stderr_file_writer.err orelse guest_err_file_writer.err, &stderr_file_writer.interface);
     stderr_file_writer.interface.flush() catch {};
     if (final != 0) std.process.exit(final);
 }
@@ -60,12 +67,15 @@ pub fn main(init: std.process.Init) !void {
 /// `validation: OK` / `FAILED`, a function's results, the guest's own fd 1. Null in unit tests, which call a
 /// subcommand with ONE buffer: then a diagnostic lands in that buffer, as before.
 var diag_writer: ?*Io.Writer = null;
+/// The guest's stderr (buffered), set by `main`; flushed by `diagOut`. Null in unit tests.
+var guest_err_writer: ?*Io.Writer = null;
 
 /// The writer a diagnostic goes to: stderr in the CLI, `out` in a unit test (`diag_writer`). Flushes `out`
 /// first, so what was printed before the diagnostic reaches a merged stream (`2>&1`) before it (round 9).
 fn diagOut(out: *Io.Writer) *Io.Writer {
     const d = diag_writer orelse return out;
     out.flush() catch {}; // a failure is kept in the writer's `err`, and `outputVerdict` reports it
+    if (guest_err_writer) |g| g.flush() catch {};
     return d;
 }
 
@@ -432,7 +442,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
         },
         .wasi => if (findExport(&module, "_start") == null) {
             try diagOut(out).print("error: wasi: '{s}' exports no '_start'\n", .{path});
-            try printExportList(out, &module);
+            try printExportList(diagOut(out), &module);
             return exit_failure;
         },
     }
@@ -453,8 +463,11 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
         };
         // Pass the GUEST's own exit code through: `proc_exit(1)` used to be
         // merely printed as "(exit 1)" while the process still exited 0.
-        if (code != 0) try diagOut(out).print("(exit {d})\n", .{code}); // a wazmrt note, not the guest's output (round 9)
-        return std.math.cast(u8, code) orelse exit_failure;
+        // A wazmrt note, not the guest's output (round 9). Its write failing must not replace the guest's status
+        // (review round 10, hardening H1): the writer keeps the error, and `outputVerdict` keeps a nonzero code.
+        if (code != 0) diagOut(out).print("(exit {d})\n", .{code}) catch {};
+        // `proc_exit(n)` is `n & 0xff` (§2.3; review round 10, basic F2): `cast(u8)` made 256 a failure (1).
+        return @truncate(code);
     }
 
     // 🔒 **Z3 / `interop.md` §2.5: no line may call a module VALID unless it validated.** This
@@ -971,7 +984,12 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
     var db_path: ?[]const u8 = null;
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
-        if (std.mem.eql(u8, rest[i], "--db") and i + 1 < rest.len) {
+        if (std.mem.eql(u8, rest[i], "--db")) {
+            // Review round 10 (basic F5): a trailing `--db` was ignored, the DB write skipped, exit 0.
+            if (i + 1 >= rest.len) {
+                try diagOut(out).print("error: pin: --db needs a path\n", .{});
+                return exit_failure;
+            }
             db_path = rest[i + 1];
             i += 1;
         } else if (target == null and !std.mem.startsWith(u8, rest[i], "--")) {
@@ -989,12 +1007,15 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
     };
 
     var entries: std.ArrayList(PinEntry) = .empty;
+    // Review round 10 (basic F6, owner: align with wasmtime): a file that could not be read or assembled
+    // fails the run with 1, as `wasmtime compile` does for its input. The good files are still pinned.
+    var skipped: usize = 0;
     if (st.kind == .directory) {
-        collectDirPins(arena, io, out, target.?, &entries) catch |e| {
+        skipped = collectDirPins(arena, io, out, target.?, &entries) catch |e| {
             try diagOut(out).print("error: cannot scan '{s}': {s}\n", .{ target.?, @errorName(e) });
             return exit_failure;
         };
-        if (entries.items.len == 0) {
+        if (entries.items.len == 0 and skipped == 0) {
             try out.print("(no .wasm/.wat files under {s})\n", .{target.?});
             return 0; // nothing to pin is a result, not a failure
         }
@@ -1016,6 +1037,10 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
         };
         try out.print("pinned {d} module(s) to {s}\n", .{ entries.items.len, p });
     }
+    if (skipped > 0) {
+        try diagOut(out).print("error: pin: {d} file(s) skipped (not pinned)\n", .{skipped});
+        return exit_failure;
+    }
     return 0;
 }
 
@@ -1033,8 +1058,10 @@ fn pinEntryLess(_: void, a: PinEntry, b: PinEntry) bool {
 
 /// Recursively collect a pin for every `.wasm`/`.wat` under `dir_path`. A file
 /// that can't be read or assembled is skipped with a warning (one bad module
-/// shouldn't abort pinning a whole bundle).
-fn collectDirPins(arena: std.mem.Allocator, io: Io, out: *Io.Writer, dir_path: []const u8, entries: *std.ArrayList(PinEntry)) !void {
+/// shouldn't abort pinning a whole bundle). Returns how many were skipped; the
+/// caller fails the run when that is not zero.
+fn collectDirPins(arena: std.mem.Allocator, io: Io, out: *Io.Writer, dir_path: []const u8, entries: *std.ArrayList(PinEntry)) !usize {
+    var skipped: usize = 0;
     var dir = try Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(arena);
@@ -1048,15 +1075,18 @@ fn collectDirPins(arena: std.mem.Allocator, io: Io, out: *Io.Writer, dir_path: [
         // by the next `walker.next`, so copy the label now.
         var bytes: []const u8 = ent.dir.readFileAlloc(io, ent.basename, arena, .limited(64 << 20)) catch |e| {
             try diagOut(out).print("warning: skipping '{s}': {s}\n", .{ ent.path, @errorName(e) });
+            skipped += 1;
             continue;
         };
         if (is_wat) bytes = wazmrt.wat.assemble(arena, bytes) catch |e| {
             try diagOut(out).print("warning: skipping '{s}': cannot assemble ({s})\n", .{ ent.path, @errorName(e) });
+            skipped += 1;
             continue;
         };
         const label = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, ent.path });
         try entries.append(arena, .{ .hex = wazmrt.pin.hashHex(bytes), .label = label });
     }
+    return skipped;
 }
 
 /// Append `<hex>  <label>` lines to a pin DB, rewriting the whole (small) file.
@@ -1917,7 +1947,7 @@ fn runWasi(
 
     var stderr_buffer: [4096]u8 = undefined;
     var stderr_file_writer: Io.File.Writer = .initStreaming(wazmrt.stdio.stderr(), io, &stderr_buffer);
-    const err_w = diag_writer orelse &stderr_file_writer.interface;
+    const err_w = guest_err_writer orelse diag_writer orelse &stderr_file_writer.interface;
     defer err_w.flush() catch {};
 
     var stdin_buffer: [4096]u8 = undefined;
@@ -2066,6 +2096,16 @@ fn runWasi(
     defer inst.deinit();
     wasi.memory = inst.memory0(); // module memory now exists
 
+    // 🔒 The START function runs at instantiation (review round 10, basic F1). This path called `_start` and never
+    // `runStart`: a module's `(start …)` did nothing — its output never appeared and its `proc_exit(n)` was lost
+    // (exit 0) — while wasmtime, the C ABI and the wast runner all run it. A `proc_exit` there ends the run.
+    inst.runStart() catch |e| {
+        if (e == error.HostTrap and wasi.exit_code != null) return wasi.exit_code.?;
+        try diagOut(out).print("start function: ", .{});
+        try printTrap(arena, out, module, &inst, e);
+        return AlreadyReported;
+    };
+
     _ = inst.invokeIndex(start_index, &.{}) catch |e| {
         // `proc_exit` unwinds via HostTrap with the code recorded — a clean exit.
         if (e == error.HostTrap and wasi.exit_code != null) return wasi.exit_code.?;
@@ -2145,7 +2185,7 @@ fn runFunction(
     inst.max_iterations = max_iterations;
 
     inst.runStart() catch |e| {
-        try diagOut(out).print("trap: start: ", .{});
+        try diagOut(out).print("start function: ", .{});
         try printTrap(arena, out, module, &inst, e);
         return exit_failure;
     };
@@ -3060,4 +3100,54 @@ test "review round 9: --features and usage diagnostics on stderr; pin and sign f
     try std.testing.expectEqual(exit_failure, try signSubcommand(arena, tio, &o, &.{}));
     try std.testing.expect(std.mem.startsWith(u8, e.buffered(), "usage: wazmrt sign"));
     try std.testing.expectEqualStrings("", o.buffered());
+    // Round 10 (basic F5, F8): a trailing `--db` with no path is an error (it was ignored, exit 0), and keygen
+    // fails with 1 when it cannot write its key.
+    e = .fixed(&ebuf);
+    try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{ "x.wat", "--db" }));
+    try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "--db needs a path") != null);
+    e = .fixed(&ebuf);
+    try std.testing.expectEqual(exit_failure, try keygenSubcommand(arena, tio, &o, &.{ "--out", "no-such-dir/sub/key" }));
+    try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "cannot write") != null);
+}
+
+// 🔒 Review round 10 (basic F6; owner, 2026-12-04: "align with wasmtime"): `pin <dir>` that skipped a file it
+// could not assemble exits 1, as `wasmtime compile` does for a bad input. It exited 0 with a partial DB. The
+// good files are still pinned and written to the DB.
+test "review round 10: pin <dir> fails with 1 when it skipped a file, the good ones still pinned" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const tio = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(tio, .{ .sub_path = "good.wat", .data = "(module)\n" });
+    const dir = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const db = try std.fmt.allocPrint(arena, "{s}/pins.txt", .{dir});
+    var obuf: [2048]u8 = undefined;
+    var ebuf: [2048]u8 = undefined;
+    var o: Io.Writer = .fixed(&obuf);
+    var e: Io.Writer = .fixed(&ebuf);
+    diag_writer = &e;
+    defer diag_writer = null;
+
+    // All good: exit 0.
+    try std.testing.expectEqual(@as(u8, 0), try pinSubcommand(arena, tio, &o, &.{dir}));
+    try std.testing.expectEqualStrings("", e.buffered());
+
+    // One bad file: exit 1, the good one still in the DB.
+    try tmp.dir.writeFile(tio, .{ .sub_path = "bad.wat", .data = "(module (func (oops)))\n" });
+    o = .fixed(&obuf);
+    try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{ dir, "--db", db }));
+    try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "warning: skipping 'bad.wat'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "error: pin: 1 file(s) skipped") != null);
+    const pins = try tmp.dir.readFileAlloc(tio, "pins.txt", arena, .limited(4096));
+    try std.testing.expect(std.mem.indexOf(u8, pins, "good.wat") != null);
+    try std.testing.expect(std.mem.indexOf(u8, pins, "bad.wat") == null);
+
+    // Only bad files: exit 1, not "nothing to pin".
+    try tmp.dir.deleteFile(tio, "good.wat");
+    try tmp.dir.deleteFile(tio, "pins.txt");
+    o = .fixed(&obuf);
+    try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{dir}));
+    try std.testing.expect(std.mem.indexOf(u8, o.buffered(), "no .wasm/.wat files") == null);
 }

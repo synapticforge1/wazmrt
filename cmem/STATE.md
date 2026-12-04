@@ -1,6 +1,6 @@
 # STATE: wazmrt
 
-Updated: 2026-12-04, at the owner's "commit" (re-review round 9 and its fixes)
+Updated: 2026-12-04, at the owner's "commit" (re-review round 10 and its fixes)
 
 ## Version
 - Released: 5.0.1 on 2026-11-12 (the first release made by CI)
@@ -30,35 +30,40 @@ Updated: 2026-12-04, at the owner's "commit" (re-review round 9 and its fixes)
 
 ## Review
 - Run for: everything since 5.0.1, `v5.0.1..a0dec9b` — H37's standard (owner, 2026-12-01: "review")
-- Position: re-review rounds 7, 8 and 9 RUN, their findings fixed (rounds 7–8 `71dda5e`; round 9 in this commit;
-  `known-issues.md` § FIXED 2026-12-02 and 2026-12-04; the full record in the gitignored `review-issues.md`
-  § rounds 7–9). Round 9's main finding: every stdio writer was POSITIONAL, so `>> log` overwrote the log and
-  `> f 2>&1` lost lines — now streaming. Round 8's owner decisions: the lib's size graded in CI only; unwritable
-  output fails the run; diagnostics on stderr.
-  ⚠️ Round 9's fixes have had NO re-review round of their own (the rule: a review stops when a round finds nothing).
+- Position: re-review rounds 7–10 RUN, their findings fixed (rounds 7–8 `71dda5e`; round 9 `2b4658a`; round 10
+  in this commit; `known-issues.md` § FIXED 2026-12-02 and 2026-12-04; the full record in the gitignored
+  `review-issues.md` § rounds 7–10). Round 10's main finding: the CLI's WASI path never ran a module's START
+  function (older than the review). Round 10's owner decision (basic F6): `pin <dir>` exits 1 when it skipped a
+  file, aligned with `wasmtime compile` (🔒 2026-12-04: "stay as it is if that is what wasmtime does, if not align
+  with wasmtime"). Round 9's main finding: every stdio writer was POSITIONAL — now streaming. Round 8's owner
+  decisions: the lib's size graded in CI only; unwritable output fails the run; diagnostics on stderr.
+  ⚠️ Round 10's fixes have had NO re-review round of their own (the rule: a review stops when a round finds nothing).
 - Release tooling REHEARSED locally (2026-12-02: fresh clone, bump.ts minor, push.ts --dry-run, CI's is-release /
   tag / release commands against a stand-in API; five bad entries refused before any tag) — passed
 - Open issues: none held. Known differences left: body-validation words (`UndefinedFunc` etc.); 19
   validation-class constant-expression shapes worded at validation, with no offset (verdicts agree)
-- Platforms passed: Windows x64, full suite 2026-12-04 on round 9's tree (`test` 936/936, conformance 64,092 /
-  0 regressed, round trip 2,686 / 0 mismatched, release tools 238/0, `size` green locally; rebuilt from an EMPTY
-  cache: same) and CI on `1328930`;
+- Platforms passed: Windows x64, full suite 2026-12-04 on round 10's tree (`test` 939/939, conformance 64,092 /
+  0 regressed, round trip 2,686 / 0 mismatched, release tools 238/0, `size` green locally, ceilings lowered) and
+  CI on `1328930`;
   the rest of the matrix next
 
 ## Next
-1. Re-review round 10 of round 9's fixes (streaming stdio, the CLI's exit statuses, the round-trip indices, the
-   start-function exit), a new agent per class (`review-issues.md` § round 9). Brief the reviewers to build in the
-   SHARED cache (`C:\zig-cache\wazmrt`): ten private caches piled up in rounds 7–9.
-2. "push", then read CI.
+1. Re-review round 11 of round 10's fixes (the CLI running the start function, `proc_exit`'s `n & 0xff`, the
+   guest's buffered stderr, `fd_write` past a dead stdout, `pin`'s exit statuses, the round-trip check's
+   supertype / import / tag / `ref.func` comparisons), a new agent per class (`review-issues.md` § round 10).
+   Brief the reviewers to build in the SHARED cache (`C:\zig-cache\wazmrt`).
+2. "push" (CI is read only when a push changes something only CI checks — owner 2026-12-04).
 3. The H37 review: the full suite on the other platforms of the tier-3 matrix (test machines); then it is complete.
 4. H37 (a), (f): `review-process.md` slots and `platforms.md`; Owner commands with the seven review words.
-5. H37 (d), (e) — the release script runs the review set; the test steps leave CI — then the release.
+5. H37 (d), (e) — the release script runs the review set; THEN the test steps leave CI (🔒 owner 2026-12-04:
+   "sounds good" — `checks` runs on every push until (d) is done, then for releases only; CI is read between
+   releases only when a push changes something only CI checks) — then the release.
 6. H38 steps 4–7 (move old change-log entries down; wasmrt mirrors it).
 7. The workspace's C62 letter and its index line need a workspace commit (the workspace's own word).
 
 ## Waiting on owner
 - wasmrt's mirror of contract v46–v47 (the owner directs it).
-- Dropping CI's test steps (H37 e); the next release's level and word.
+- The next release's level and word.
 - C55's gap: no gate runs C against the shipped `wazmrt.lib` / DLL (whether to add one).
 - H47 step 3 (a GC collector) to schedule. `ZIG_LOCAL_CACHE_DIR` is user-wide (shared by every Zig build).
 

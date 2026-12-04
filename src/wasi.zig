@@ -966,7 +966,9 @@ fn wFdWrite(ctx: *anyopaque, args: []const Value, results: []Value) bool {
             // The OTHER stream first (review round 9, hardening F2): both may reach one destination
             // (`2>&1`), and a line the guest wrote earlier must not sit in the other's buffer while this one
             // goes out. A no-op when the other holds nothing.
-            (if (e.* == .stdout) w.stderr else w.stdout).flush() catch return ret(results, errno.io);
+            // Its failure is the OTHER stream's, kept in its writer (review round 10, hardening H2): returning EIO
+            // here made a dead stdout fail every stderr write, and the guest's errors were lost.
+            (if (e.* == .stdout) w.stderr else w.stdout).flush() catch {};
             for (vecs) |v| {
                 sink.writeAll(v) catch return ret(results, errno.io);
                 total += v.len;
@@ -2593,4 +2595,29 @@ test "symlink targets that lexically escape are refused at creation" {
     // ...and ordinary in-sandbox targets are still allowed everywhere.
     try std.testing.expect(!plantsLandmine("sub/file"));
     try std.testing.expect(!plantsLandmine("a/../b"));
+}
+
+// 🔒 Review round 10 (hardening H2): a stderr write succeeds when STDOUT cannot be flushed. `fd_write` flushes the
+// other stream first, for order; that flush's failure belongs to stdout (its writer keeps it) and returned EIO for
+// the stderr write, so a dead stdout made every guest error line fail.
+test "fd_write to stderr succeeds when stdout cannot be flushed" {
+    var mem_bytes: [64]u8 = @splat(0);
+    var mem = Memory{ .bytes = &mem_bytes, .max = null };
+    std.mem.writeInt(u32, mem_bytes[0..4], 16, .little);
+    std.mem.writeInt(u32, mem_bytes[4..8], 5, .little);
+    @memcpy(mem_bytes[16..21], "hello");
+    var ebuf: [64]u8 = undefined;
+    var ew = Io.Writer.fixed(&ebuf);
+    // stdout holds buffered bytes and cannot drain (std's `failing` writer): its flush fails. (A `fixed` writer
+    // cannot stand in: its flush is a no-op that never fails.)
+    var sbuf: [3]u8 = "abc".*;
+    var sw: Io.Writer = .{ .vtable = Io.Writer.failing.vtable, .buffer = &sbuf, .end = 3 };
+    var w = testWasi(&mem, &ew);
+    defer w.fds.deinit(std.testing.allocator);
+    w.stdout = &sw;
+    const args = [_]Value{ interp.i32Value(2), interp.i32Value(0), interp.i32Value(1), interp.i32Value(40) };
+    var results = [_]Value{interp.i32Value(-1)};
+    try std.testing.expect(wFdWrite(&w, &args, &results));
+    try std.testing.expectEqual(@as(i32, 0), interp.asI32(results[0])); // SUCCESS, not EIO
+    try std.testing.expectEqualStrings("hello", ew.buffered());
 }

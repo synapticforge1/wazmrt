@@ -540,8 +540,9 @@ pub const Facts = struct {
     func_import_types: []const u32,
     tag_types: []const u32,
     tag_import_types: []const u32,
-    /// Each element segment's function indices, for a segment written with indices (empty otherwise).
-    elem_funcs: []const []const u32,
+    /// Each element segment's items as function indices: every item of an index-form segment, and each
+    /// `(ref.func f)` item of an expression-form one (null for any other expression).
+    elem_funcs: []const []const ?u32,
 };
 
 /// `assembleModule`, also filling `facts` (when given) with what the parser recorded — at the point the type
@@ -1298,14 +1299,11 @@ pub fn assembleWithFacts(a: std.mem.Allocator, module: []const Sexpr, facts: ?*F
                 break :tag_sigs v;
             },
             .elem_funcs = elem_funcs: {
-                const v = try a.alloc([]const u32, elems.items.len);
+                const v = try a.alloc([]const ?u32, elems.items.len);
                 for (elems.items, v) |e, *d| {
-                    if (e.expr_form) {
-                        d.* = &.{};
-                        continue;
-                    }
-                    const ix = try a.alloc(u32, e.funcs.len);
-                    for (e.funcs, ix) |ref, *x| x.* = try resolveByName(func_names.items, ref);
+                    const items = if (e.expr_form) e.exprs else e.funcs;
+                    const ix = try a.alloc(?u32, items.len);
+                    for (items, ix) |item, *x| x.* = if (e.expr_form) try refFuncTarget(func_names.items, item) else try resolveByName(func_names.items, item);
                     d.* = ix;
                 }
                 break :elem_funcs v;
@@ -5205,10 +5203,12 @@ fn compareFacts(a: std.mem.Allocator, f: *const Facts, m: *const Module) !?[]con
         if (plen != dlen) return try p(a, "element segment {d}: parsed {d} items, decoded {d}", .{ i, plen, dlen });
         // A segment written with function INDICES: each index, whichever form the encoder chose (a plain index
         // list, or `ref.func` expressions for a typed segment).
-        if (!pe.expr_form) for (f.elem_funcs[i], 0..) |want, k| {
+        for (f.elem_funcs[i], 0..) |want_or_null, k| {
+            const want = want_or_null orelse continue; // an expression other than `ref.func`
+            if (k >= de.funcs.len and k >= de.exprs.len) return try p(a, "element segment {d}: item {d} is missing", .{ i, k });
             const got: ?u32 = if (de.funcs.len > 0) de.funcs[k] else refFuncIndex(de.exprs[k]);
             if (got != want) return try p(a, "element segment {d}: item {d} names function {?d}, parsed {d}", .{ i, k, got, want });
-        };
+        }
     }
     // ---- data segments: mode, memory, bytes ----
     if (m.data.len != f.datas.len) return try p(a, "data segment count: parsed {d}, decoded {d}", .{ f.datas.len, m.data.len });
@@ -5247,6 +5247,19 @@ fn vtList(a: std.mem.Allocator, vs: []const V) ![]const u8 {
         try s.appendSlice(a, try vtName(a, v));
     }
     return s.items;
+}
+
+/// The function an element item written as `(ref.func f)` (or `(item (ref.func f))`) names, or null for any
+/// other expression.
+fn refFuncTarget(func_names: []const ?[]const u8, item: Sexpr) Error!?u32 {
+    var l = item.asList() orelse return null;
+    if (l.len == 2) if (l[0].asAtom()) |kw| if (std.mem.eql(u8, kw, "item")) {
+        l = l[1].asList() orelse return null;
+    };
+    if (l.len != 2) return null;
+    const kw = l[0].asAtom() orelse return null;
+    if (!std.mem.eql(u8, kw, "ref.func")) return null;
+    return try resolveByName(func_names, l[1]);
 }
 
 /// The function index of a `ref.func f; end` element expression, or null for any other expression.
@@ -10820,8 +10833,13 @@ test "the round-trip check reports a fact that did not come back" {
     defer arena.deinit();
     const a = arena.allocator();
     const forms = try sexpr.parseAll(a,
-        \\(module (rec (type (sub (struct (field (mut i32))))) (type (func)))
-        \\  (memory 1 2) (global (mut i32) (i32.const 0)) (func) (func (param i32)) (elem declare func 0) (data "x") (start 0))
+        \\(module (rec (type $s (sub (struct (field (mut i32))))) (type (func)))
+        \\  (type $t (sub $s (struct (field (mut i32)))))
+        \\  (import "m" "f" (func (param i64)))
+        \\  (import "m" "e" (tag (param i32)))
+        \\  (tag (param f32))
+        \\  (memory 1 2) (global (mut i32) (i32.const 0)) (func) (func (param i32))
+        \\  (elem declare func 1) (elem funcref (ref.func 2)) (data "x") (start 1))
     );
     var facts: Facts = undefined;
     const bytes = try assembleWithFacts(a, forms[0].asList().?, &facts);
@@ -10880,10 +10898,48 @@ test "the round-trip check reports a fact that did not come back" {
         }.f },
         .{ .name = "an element item", .apply = struct {
             fn f(x: *Facts, al: std.mem.Allocator) !void {
-                const v = try al.dupe([]const u32, x.elem_funcs);
-                const items = try al.dupe(u32, v[0]);
-                items[0] +%= 1;
+                const v = try al.dupe([]const ?u32, x.elem_funcs);
+                const items = try al.dupe(?u32, v[0]);
+                items[0] = items[0].? + 1;
                 v[0] = items;
+                x.elem_funcs = v;
+            }
+        }.f },
+        // Round 10 (basic F3, F4): every index comparison, each shown able to fail.
+        .{ .name = "a supertype index", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                const v = try al.dupe(?u32, x.super_indices);
+                v[2] = 1;
+                x.super_indices = v;
+            }
+        }.f },
+        .{ .name = "an imported function's type", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                const v = try al.dupe(u32, x.func_import_types);
+                v[0] +%= 1;
+                x.func_import_types = v;
+            }
+        }.f },
+        .{ .name = "a tag's type", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                const v = try al.dupe(u32, x.tag_types);
+                v[0] +%= 1;
+                x.tag_types = v;
+            }
+        }.f },
+        .{ .name = "an imported tag's type", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                const v = try al.dupe(u32, x.tag_import_types);
+                v[0] +%= 1;
+                x.tag_import_types = v;
+            }
+        }.f },
+        .{ .name = "a ref.func item", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                const v = try al.dupe([]const ?u32, x.elem_funcs);
+                const items = try al.dupe(?u32, v[1]);
+                items[0] = items[0].? + 1;
+                v[1] = items;
                 x.elem_funcs = v;
             }
         }.f },

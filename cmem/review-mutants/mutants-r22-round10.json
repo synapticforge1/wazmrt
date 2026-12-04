@@ -1,0 +1,62 @@
+[
+  [
+    "cli-wasi-start-skipped",
+    "src/main.zig",
+    "    inst.runStart() catch |e| {\n        if (e == error.HostTrap and wasi.exit_code != null) return wasi.exit_code.?;",
+    "    @as(anyerror!void, {}) catch |e| {\n        if (e == error.HostTrap and wasi.exit_code != null) return wasi.exit_code.?;"
+  ],
+  [
+    "exit-status-not-masked",
+    "src/main.zig",
+    "        return @truncate(code);",
+    "        return std.math.cast(u8, code) orelse exit_failure;"
+  ],
+  [
+    "stderr-write-fails-on-dead-stdout",
+    "src/wasi.zig",
+    "            (if (e.* == .stdout) w.stderr else w.stdout).flush() catch {};",
+    "            (if (e.* == .stdout) w.stderr else w.stdout).flush() catch return ret(results, errno.io);"
+  ],
+  [
+    "pin-trailing-db-ignored",
+    "src/main.zig",
+    "            if (i + 1 >= rest.len) {\n                try diagOut(out).print(\"error: pin: --db needs a path\\n\", .{});",
+    "            if (false) {\n                try diagOut(out).print(\"error: pin: --db needs a path\\n\", .{});"
+  ],
+  [
+    "pin-skipped-files-exit-0",
+    "src/main.zig",
+    "    if (skipped > 0) {\n        try diagOut(out).print(\"error: pin: {d} file(s) skipped (not pinned)\\n\", .{skipped});\n        return exit_failure;\n    }",
+    "    if (false) {\n        try diagOut(out).print(\"error: pin: {d} file(s) skipped (not pinned)\\n\", .{skipped});\n        return exit_failure;\n    }"
+  ],
+  [
+    "rt-supertype-unchecked",
+    "src/wat.zig",
+    "        if (m.supertypes[i] != super) return",
+    "        if (false and m.supertypes[i] != super) return"
+  ],
+  [
+    "rt-import-types-unchecked",
+    "src/wat.zig",
+    "    if (m.func_type_indices.len < nfi or !std.mem.eql(u32, f.func_import_types, m.func_type_indices[0..nfi]))",
+    "    if (false and (m.func_type_indices.len < nfi or !std.mem.eql(u32, f.func_import_types, m.func_type_indices[0..nfi])))"
+  ],
+  [
+    "rt-tag-types-unchecked",
+    "src/wat.zig",
+    "    if (!std.mem.eql(u32, f.tag_types, m.tags)) return",
+    "    if (false and !std.mem.eql(u32, f.tag_types, m.tags)) return"
+  ],
+  [
+    "rt-tag-import-types-unchecked",
+    "src/wat.zig",
+    "    if (m.tag_type_indices.len < nti or !std.mem.eql(u32, f.tag_import_types, m.tag_type_indices[0..nti]))",
+    "    if (false and (m.tag_type_indices.len < nti or !std.mem.eql(u32, f.tag_import_types, m.tag_type_indices[0..nti])))"
+  ],
+  [
+    "rt-ref-func-items-unchecked",
+    "src/wat.zig",
+    "            if (got != want) return try p(a, \"element segment {d}: item {d} names function {?d}, parsed {d}\", .{ i, k, got, want });\n        }",
+    "            if (got != want and pe.expr_form == false) return try p(a, \"element segment {d}: item {d} names function {?d}, parsed {d}\", .{ i, k, got, want });\n        }"
+  ]
+]

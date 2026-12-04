@@ -139,8 +139,9 @@ function pin(exe) {
     p.on("close", () => resolve(Buffer.concat(out).toString("utf8") + Buffer.concat(err).toString("utf8")));
   });
 }
-// ⚠️ Parse ONLY `<64 hex>  <path>` lines. Both tools print skip warnings, and
-// wazmrt prints them on stdout interleaved with the pin lines (`known-issues`).
+// ⚠️ Parse ONLY `<64 hex>  <path>` lines. Both tools print skip warnings (wazmrt
+// on stderr; both streams are read here), and a skipped file makes wazmrt exit 1,
+// so the exit status is not checked.
 function parse(text) {
   const m = new Map();
   for (const line of text.split(/\r?\n/)) {

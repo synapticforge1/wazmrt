@@ -74,3 +74,7 @@ mem.wat --pins pins.txt --no-verify
 ok.wat --pins missing.txt
 ok.wat --pins missing.txt --verify off --yes
 ok.wat --verify enforc
+
+# ---- the start function and the proc_exit status (review round 10) ----
+start.wat
+exit256.wat
