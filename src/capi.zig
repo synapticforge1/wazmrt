@@ -1622,10 +1622,14 @@ fn initWasi(eng: *Engine, cfg: *const WasiConfig, sa: std.mem.Allocator) !*WasiS
     st.discard_err = std.Io.Writer.Discarding.init(ebuf);
     const std_in, const std_out, const std_err = (if (builtin.is_test) test_stdio else null) orelse
         [3]std.Io.File{ root.stdio.stdin(), root.stdio.stdout(), root.stdio.stderr() };
-    st.out_writer = .init(std_out, io, obuf);
-    st.err_writer = .init(std_err, io, ebuf);
+    // 🔒 STREAMING (review round 9, hardening F3): a positional writer keeps its own offset from 0, so with the
+    // embedder's stdout on a FILE each instance overwrote the others and the host's own earlier prints from the
+    // file's first byte, and two instances inheriting a stdin file each read it from the start. Streaming
+    // uses the OS file position, shared by every user of the handle.
+    st.out_writer = .initStreaming(std_out, io, obuf);
+    st.err_writer = .initStreaming(std_err, io, ebuf);
     const ibuf = try sa.alloc(u8, 4096);
-    st.in_reader = .init(std_in, io, ibuf);
+    st.in_reader = .initStreaming(std_in, io, ibuf);
 
     // Not inheriting means DISCARD, not "write to a broken handle": a guest that prints when the
     // embedder asked for no stdout should be silent, not fail.
@@ -2012,7 +2016,14 @@ export fn wazmrt_linker_instantiate(
     // buffer needs it — so this must happen after init and before anything can run.
     if (comptime root.enable_wasi) { if (slot.wasi) |w| { w.wasi.memory = slot.inst.memory0(); } }
 
-    slot.inst.runStart() catch |err| {
+    // Set before the start function runs: `tookExit` records a `proc_exit` on the linker through it.
+    slot.linker = lk;
+    slot.inst.runStart() catch |err| start: {
+        // 🔒 A start function that calls `proc_exit` FINISHED, as a call that does in `wazmrt_func_call`
+        // (review round 9, hardening F5): it was reported as a trap and the instance discarded, so
+        // `wazmrt_wasi_exit_code` — which the header says to read "after instantiate" — stayed false. The
+        // instance is kept and returned; the exit code is on the linker.
+        if (slot.tookExit(err)) break :start;
         if (trap_out) |p| p.* = slot.takeTrap(err);
         // What the start function wrote before it trapped is still the guest's output (R8-H1).
         // The trap is the result reported; a failed flush cannot add to it.
@@ -3486,4 +3497,76 @@ test "delete functions tolerate NULL" {
     wazmrt_error_delete(null);
     try testing.expect(wazmrt_error_message(null) == null);
     try testing.expect(wazmrt_trap_message(null) == null);
+}
+
+// 🔒 Review round 9 (hardening F2, F3, F5; security F1): a guest's output goes where the file's position says — a
+// positional writer overwrote the host's own earlier output from byte 0 — and, with stdout and stderr on ONE file,
+// in the order the guest wrote it; and a start function's `proc_exit` finishes instantiation with its code.
+test "wasi: guest output at the file's position, both streams in order; proc_exit in start is a clean finish" {
+    if (comptime !root.enable_wasi or !root.enable_wat) return error.SkipZigTest;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const in_f = try tmp.dir.createFile(io, "in.txt", .{});
+    defer in_f.close(io);
+    const both = try tmp.dir.createFile(io, "both.txt", .{});
+    defer both.close(io);
+    try both.writeStreamingAll(io, "pre\n"); // the host's own output, before the guest's
+    test_stdio = .{ in_f, both, both };
+    defer test_stdio = null;
+
+    const e = wazmrt_engine_new().?;
+    defer wazmrt_engine_delete(e);
+    const s = wazmrt_store_new(e).?;
+    defer wazmrt_store_delete(s);
+    const l = wazmrt_linker_new(e).?;
+    defer wazmrt_linker_delete(l);
+    const cfg = wazmrt_wasi_config_new().?;
+    defer wazmrt_wasi_config_delete(cfg);
+    wazmrt_wasi_config_inherit_stdout(cfg);
+    wazmrt_wasi_config_inherit_stderr(cfg);
+    try testing.expect(wazmrt_linker_define_wasi(l, cfg) == null);
+
+    // `go` writes "O1\n" to fd 1, "E1\n" to fd 2, "O2\n" to fd 1, "E2\n" to fd 2.
+    const src =
+        \\(module
+        \\  (import "wasi_snapshot_preview1" "fd_write" (func $w (param i32 i32 i32 i32) (result i32)))
+        \\  (memory (export "memory") 1)
+        \\  (data (i32.const 32) "O1\nE1\nO2\nE2\n")
+        \\  (func $put (param $fd i32) (param $at i32)
+        \\    (i32.store (i32.const 0) (local.get $at)) (i32.store (i32.const 4) (i32.const 3))
+        \\    (drop (call $w (local.get $fd) (i32.const 0) (i32.const 1) (i32.const 8))))
+        \\  (func (export "go")
+        \\    (call $put (i32.const 1) (i32.const 32)) (call $put (i32.const 2) (i32.const 35))
+        \\    (call $put (i32.const 1) (i32.const 38)) (call $put (i32.const 2) (i32.const 41))))
+    ;
+    var m: *CModule = undefined;
+    try testing.expect(wazmrt_module_new_wat(e, src, src.len, &m) == null);
+    defer wazmrt_module_delete(m);
+    var inst: InstanceHandle = .{ .id = 0 };
+    var trap: ?*Trap = null;
+    try testing.expect(wazmrt_linker_instantiate(l, s, m, &inst, &trap) == null);
+    var f: FuncHandle = .{ .id = 0 };
+    try testing.expect(wazmrt_instance_get_func(s, inst, "go", &f));
+    try testing.expect(wazmrt_func_call(s, f, null, 0, null, 0, &trap) == null);
+    var buf: [128]u8 = undefined;
+    try testing.expectEqualStrings("pre\nO1\nE1\nO2\nE2\n", try tmp.dir.readFile(io, "both.txt", &buf));
+
+    // A start function that calls proc_exit(7): no error, no trap, the code on the linker.
+    const exits =
+        \\(module
+        \\  (import "wasi_snapshot_preview1" "proc_exit" (func $x (param i32)))
+        \\  (memory (export "memory") 1)
+        \\  (func $s (call $x (i32.const 7)))
+        \\  (start $s))
+    ;
+    var m2: *CModule = undefined;
+    try testing.expect(wazmrt_module_new_wat(e, exits, exits.len, &m2) == null);
+    defer wazmrt_module_delete(m2);
+    var inst2: InstanceHandle = .{ .id = 0 };
+    try testing.expect(wazmrt_linker_instantiate(l, s, m2, &inst2, &trap) == null);
+    try testing.expect(trap == null);
+    var code: i32 = -1;
+    try testing.expect(wazmrt_wasi_exit_code(l, &code));
+    try testing.expectEqual(@as(i32, 7), code);
 }

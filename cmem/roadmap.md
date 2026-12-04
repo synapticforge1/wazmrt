@@ -848,6 +848,10 @@ function-index segment is `(ref func)` in the binary (the parser records `funcre
 reference's composite-kind bits are not encoded (the parser may hold a provisional kind) —
 `ValType.eqlAsEncoded` compares what the binary can carry. Unit tests in `wat.zig`; mutants
 `review-mutants/mutants-r20-roundtrip.json` (9, each caught by the round-trip tests ALONE).
+⚠️ **Review round 9 (basic F3):** the first version compared PRESENCE where it should have compared indices (a
+wrong start function passed). It now compares the start index, supertype indices, function and tag type
+indices and element items' function indices; NOT compared, by design: bodies, initializer / offset
+expressions, custom sections. Still 2,686 / 0 mismatched.
 
 #### ~~B-a~~ — the item as scoped, retained for the record
 

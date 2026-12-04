@@ -1199,6 +1199,12 @@ pub fn readHeapTypeExact(r: *Reader) DecodeError!struct { heap: HeapType, exact:
     const first = try r.readVarS33();
     try refuseHugeTypeIndex(r, first);
     if (first == -0x1e) { // 0x62 — the `exact` former
+        // The index after `exact` is a U32 in wasm-tools (review round 9): its encoding fault is var_u32's.
+        var probe = r.*;
+        _ = probe.readVarU32() catch |e| {
+            r.mark = probe.mark;
+            return e;
+        };
         // After `exact` the index is a u32 in wasm-tools: its encoding fault is var_u32's (round 8).
         const inner = readHeapType(r) catch |e| return if (e == error.LebOverflowS33) error.LebOverflow else e;
         // Concrete only; `(ref (exact any))` and friends are malformed.

@@ -1365,6 +1365,12 @@
 # pointer. The comparison itself (`roundTrip`) is reached only by tests and `tools/roundtrip.zig`. The lib keeps
 # measured − 22 (graded in CI).
 
-wazmrt.exe  1078272
-wazmrt.lib  1128636  ci
+# 2026-12-04 — **re-review round 9** (owner: "proceed"): streaming stdio writers and readers (CLI and C ABI),
+# the diagnostic writer unbuffered with stdout flushed first, `fd_write` flushing the other stream, `pin` /
+# `sign` / `keygen` exit statuses, `proc_exit` in a start function, the round-trip facts' indices, the u32
+# probe after `exact`, the registry's errdefer. **exe +1,536, lib +436, dll +0**, measured in this directory
+# with `zig build size -Doptimize=small` (lib 1,128,658 → 1,129,094). The lib keeps measured − 22 (graded in CI).
+
+wazmrt.exe  1079808
+wazmrt.lib  1129072  ci
 wazmrt.dll  969216

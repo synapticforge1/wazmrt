@@ -21,7 +21,7 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
     var out_buf: [4096]u8 = undefined;
-    var ow: Io.File.Writer = .init(.stdout(), io, &out_buf);
+    var ow: Io.File.Writer = .initStreaming(.stdout(), io, &out_buf);
     const out = &ow.interface;
     defer out.flush() catch {};
 
@@ -41,14 +41,25 @@ pub fn main(init: std.process.Init) !void {
     var compared: usize = 0;
     var refused: usize = 0;
     var mismatched: usize = 0;
+    var unreadable: usize = 0;
     while (try walker.next(io)) |ent| {
         if (ent.kind != .file or !std.mem.endsWith(u8, ent.basename, ".wast")) continue;
         files += 1;
         var fa = std.heap.ArenaAllocator.init(init.gpa);
         defer fa.deinit();
         const a = fa.allocator();
-        const text = try dir.readFileAlloc(io, ent.path, a, .limited(64 << 20));
-        const forms = wazmrt.sexpr.parseAll(a, text) catch continue; // a script the runner itself cannot read
+        // A script that cannot be read or parsed is NAMED and fails the run (review round 9, hardening): it
+        // aborted the whole run unlocated, or was skipped without a word.
+        const text = dir.readFileAlloc(io, ent.path, a, .limited(64 << 20)) catch |e| {
+            unreadable += 1;
+            try out.print("UNREADABLE {s}: {s}\n", .{ ent.path, @errorName(e) });
+            continue;
+        };
+        const forms = wazmrt.sexpr.parseAll(a, text) catch |e| {
+            unreadable += 1;
+            try out.print("UNPARSABLE {s}: {s}\n", .{ ent.path, @errorName(e) });
+            continue;
+        };
         for (forms) |form| {
             const module = textModule(a, form) orelse continue;
             var ma = std.heap.ArenaAllocator.init(init.gpa);
@@ -64,12 +75,13 @@ pub fn main(init: std.process.Init) !void {
             }
         }
     }
-    try out.print("roundtrip: {d} files, {d} text modules compared, {d} refused (not compared), {d} mismatched\n", .{ files, compared, refused, mismatched });
+    try out.print("roundtrip: {d} files ({d} unreadable), {d} text modules compared, {d} refused (not compared), {d} mismatched\n", .{ files, unreadable, compared, refused, mismatched });
     if (files == 0 or compared == 0) {
         try out.print("roundtrip: nothing was compared — a check that compared nothing has not passed\n", .{});
         return error.NothingCompared;
     }
     if (mismatched > 0) return error.RoundTripMismatch;
+    if (unreadable > 0) return error.UnreadableScript;
 }
 
 /// The `(module …)` form to compare, for a script command that holds a VALID text module; null otherwise.

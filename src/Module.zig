@@ -1278,6 +1278,13 @@ fn readHeapTypeRefEx(r: *Reader, nullable: bool, kinds: []const CompKind, exact_
     // fixed; the note stays because it is the reason this arm could not have been added earlier.
     if (ht == -0x1e) {
         if (exact_seen) return error.BadValType;
+        // wasm-tools reads the index after `exact` as a U32 (review round 9, basic F4): a fifth byte that is a
+        // valid s33 but not a valid u32 (`ff ff ff ff 7f`) is var_u32's fault, at its byte. Probed on a copy.
+        var probe = r.*;
+        _ = probe.readVarU32() catch |e| {
+            r.mark = probe.mark;
+            return e;
+        };
         // After `exact` wasm-tools reads the index as a u32: an encoding fault there is var_u32's, at
         // the same 5th byte (`refusalWords` picks "too long" / "too large" from it). Review round 8.
         const inner = readHeapTypeRefEx(r, nullable, kinds, true) catch |e|
@@ -3408,6 +3415,13 @@ test "review round 8: constant-expression faults in the instruction's words; s33
         .{ m(&[_]u8{ 0x06, 0x0b, 0x01, 0x7f, 0x00, 0xd0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x0b }), error.LebOverflowS33, 18, "invalid var_s33: integer representation too long" },
         // After `exact` (0x62) the index is a u32 in wasm-tools: 2^32 is var_u32's "too large", at its 5th byte (17).
         .{ m(&[_]u8{ 0x06, 0x09, 0x01, 0x64, 0x62, 0x80, 0x80, 0x80, 0x80, 0x10, 0x00, 0x0b }), error.LebOverflow, 17, "invalid var_u32: integer too large" },
+        // Round 9 (basic F4): `ref.null exact ff ff ff ff 7f` — a valid s33 (−1) but not a valid u32, which is how
+        // wasm-tools reads the index after `exact`: var_u32's "too large" at the 5th byte (19). It read as the
+        // s33 −1, "invalid heap type" at 15.
+        .{ m(&[_]u8{ 0x06, 0x0b, 0x01, 0x70, 0x00, 0xd0, 0x62, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x0b }), error.LebOverflow, 19, "invalid var_u32: integer too large" },
+        // ...and in a VALUE type, read by `readHeapTypeRefEx` (not the instruction decoder): a global typed
+        // `(ref null exact ff ff ff ff 7f)` — var_u32's "too large" at the 5th byte (17), as wasm-tools 1.263.
+        .{ m(&[_]u8{ 0x06, 0x0c, 0x01, 0x64, 0x62, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x00, 0xd0, 0x71, 0x0b }), error.LebOverflow, 17, "invalid var_u32: integer too large" },
     };
     for (cases) |c| {
         var diag: Diagnostic = .{};

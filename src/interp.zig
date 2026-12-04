@@ -596,6 +596,10 @@ pub const TypeRegistry = struct {
                 const owned = try gpa.dupe(u8, key.items);
                 errdefer gpa.free(owned);
                 try self.keys.append(gpa, owned);
+                // Taken back out if `put` fails (review round 9, hardening F4): `keys` would still hold
+                // `owned` when the errdefer above frees it, and the registry's deinit freed it again — a
+                // double free under allocation failure, reachable through the C ABI.
+                errdefer _ = self.keys.pop();
                 try self.groups.put(gpa, owned, first);
             }
             i = g.start + g.len;

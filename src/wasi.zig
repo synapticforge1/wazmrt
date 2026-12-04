@@ -963,6 +963,10 @@ fn wFdWrite(ctx: *anyopaque, args: []const Value, results: []Value) bool {
     switch (e.*) {
         .stdout, .stderr => {
             const sink: *Io.Writer = if (e.* == .stdout) w.stdout else w.stderr;
+            // The OTHER stream first (review round 9, hardening F2): both may reach one destination
+            // (`2>&1`), and a line the guest wrote earlier must not sit in the other's buffer while this one
+            // goes out. A no-op when the other holds nothing.
+            (if (e.* == .stdout) w.stderr else w.stdout).flush() catch return ret(results, errno.io);
             for (vecs) |v| {
                 sink.writeAll(v) catch return ret(results, errno.io);
                 total += v.len;

@@ -13,6 +13,25 @@ Line numbers are hints (they drift) — the function/construct name is the durab
 
 ---
 
+## 🔧 FIXED 2026-12-04 — re-review round 9 of the H37 review
+
+Each fix has a test and a mutant (`review-mutants/mutants-r21-round9.json`, 12 caught) except two with no unit seam
+(the CLI's own streaming writers, `diagOut`'s flush), re-run by hand. Full record: `review-issues.md` § round 9.
+
+- **Every stdio writer and reader was POSITIONAL** (security F1, hardening F1 / F3): `Io.File.Writer.init` keeps its
+  own offset from 0. `wazmrt … >> log` overwrote the log from its first byte (older than the round); `> f 2>&1`
+  let stdout and stderr overwrite each other; through the C ABI, instances on a file overwrote each other and the
+  host's own output, and two instances read one stdin file from its start. Root cause: std's default writer is
+  positional, right for a file the program owns and wrong for a handle it inherits. Fix: `initStreaming`.
+- **Merged streams reordered** (hardening F2): stderr flushed before stdout's buffer. Fix: an unbuffered
+  diagnostic writer, stdout flushed first; `fd_write` flushes the other stream.
+- **`pin` / `sign` / `keygen` exited 0 on failure; `--features` and usage diagnostics on stdout** (basic F1 / F2).
+- **The round-trip check compared presence, not indices** (basic F3): a wrong start function passed. Now indices.
+- **A double free under allocation failure** in `TypeRegistry.internModule` (hardening F4; older).
+- **C ABI: `proc_exit` in a start function was a trap** (hardening F5).
+
+---
+
 ## 🔧 FIXED 2026-12-02 — re-review rounds 7 and 8 of the H37 review (`71dda5e`)
 
 Each fix has a test and a mutant (`review-mutants/mutants-r16…r19`, 71 caught). The full record, with every

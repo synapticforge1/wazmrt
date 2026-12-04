@@ -505,6 +505,11 @@ pub fn assembleModule(a: std.mem.Allocator, module: []const Sexpr) Error![]const
 /// found by accident. `roundTrip` decodes the bytes and compares every fact here with what came back: a fact
 /// the parser holds and the decoded module lacks is one the emitter dropped. Slices borrow the assembler's
 /// arena; `mem` is copied because its element type is local to `assembleWithFacts`.
+///
+/// ⚠️ **What is NOT compared** (review round 9, basic F3 — the first version said "every fact" and compared
+/// presence where it should have compared indices): function BODIES, constant expressions other than an
+/// element item's `ref.func` (global, table and offset initializers are compared by presence only), custom and
+/// name sections, and the data-count section. Those would need the encoder's own output to judge against.
 pub const Facts = struct {
     sigs: []const Sig,
     gc_types: []const GcTypeDef,
@@ -526,7 +531,17 @@ pub const Facts = struct {
     elems: []const ElemDef,
     datas: []const DataSeg,
     exports: []const ExportDef,
-    has_start: bool,
+    /// The start function's INDEX (review round 9: presence alone let a wrong index through).
+    start: ?u32,
+    /// Each type's supertype INDEX, by type index (null: none, or a type past the declared ones).
+    super_indices: []const ?u32,
+    /// Type index of each defined function, each imported function, each defined tag and each imported tag.
+    func_types: []const u32,
+    func_import_types: []const u32,
+    tag_types: []const u32,
+    tag_import_types: []const u32,
+    /// Each element segment's function indices, for a segment written with indices (empty otherwise).
+    elem_funcs: []const []const u32,
 };
 
 /// `assembleModule`, also filling `facts` (when given) with what the parser recorded — at the point the type
@@ -1268,7 +1283,33 @@ pub fn assembleWithFacts(a: std.mem.Allocator, module: []const Sexpr, facts: ?*F
             .elems = elems.items,
             .datas = datas.items,
             .exports = exports.items,
-            .has_start = start_ref != null,
+            .start = if (start_ref) |ref| try resolveByName(func_names.items, ref) else null,
+            .super_indices = supers: {
+                const v = try a.alloc(?u32, deco.supers.items.len);
+                for (deco.supers.items, v) |sr, *d| d.* = if (sr) |s| try resolveType(type_names.items, s) else null;
+                break :supers v;
+            },
+            .func_types = func_type.items,
+            .func_import_types = func_import_type.items,
+            .tag_types = tag_types.items,
+            .tag_import_types = tag_sigs: {
+                const v = try a.alloc(u32, tag_imports.items.len);
+                for (tag_imports.items, v) |ti, *d| d.* = ti.sig;
+                break :tag_sigs v;
+            },
+            .elem_funcs = elem_funcs: {
+                const v = try a.alloc([]const u32, elems.items.len);
+                for (elems.items, v) |e, *d| {
+                    if (e.expr_form) {
+                        d.* = &.{};
+                        continue;
+                    }
+                    const ix = try a.alloc(u32, e.funcs.len);
+                    for (e.funcs, ix) |ref, *x| x.* = try resolveByName(func_names.items, ref);
+                    d.* = ix;
+                }
+                break :elem_funcs v;
+            },
         };
     }
 
@@ -5081,8 +5122,8 @@ fn compareFacts(a: std.mem.Allocator, f: *const Facts, m: *const Module) !?[]con
         }
         const final = if (i < f.finals.len) f.finals[i] else true;
         if (m.type_finals[i] != final) return try p(a, "type {d}: parsed final={}, decoded final={}", .{ i, final, m.type_finals[i] });
-        const has_super = i < f.supers.len and f.supers[i] != null;
-        if ((m.supertypes[i] != null) != has_super) return try p(a, "type {d}: parsed supertype={}, decoded supertype={}", .{ i, has_super, m.supertypes[i] != null });
+        const super: ?u32 = if (i < f.super_indices.len) f.super_indices[i] else null;
+        if (m.supertypes[i] != super) return try p(a, "type {d}: parsed supertype {?d}, decoded {?d}", .{ i, super, m.supertypes[i] });
         const group = if (i < f.type_group_size.len) f.type_group_size[i] else 1;
         if (m.rec_len[i] != group) return try p(a, "type {d}: parsed rec group of {d}, decoded {d}", .{ i, group, m.rec_len[i] });
     }
@@ -5127,6 +5168,15 @@ fn compareFacts(a: std.mem.Allocator, f: *const Facts, m: *const Module) !?[]con
     // ---- defined functions, tags, tables, memories, globals (the spaces put imports first) ----
     if (m.functions.len != f.func_count) return try p(a, "function count: parsed {d}, decoded {d}", .{ f.func_count, m.functions.len });
     if (m.tags.len != f.tag_count) return try p(a, "tag count: parsed {d}, decoded {d}", .{ f.tag_count, m.tags.len });
+    // ---- each function's and tag's TYPE (the spaces put imports first) ----
+    if (!std.mem.eql(u32, f.func_types, m.functions)) return try p(a, "defined functions' type indices differ", .{});
+    const nfi = f.func_import_types.len;
+    if (m.func_type_indices.len < nfi or !std.mem.eql(u32, f.func_import_types, m.func_type_indices[0..nfi]))
+        return try p(a, "imported functions' type indices differ", .{});
+    if (!std.mem.eql(u32, f.tag_types, m.tags)) return try p(a, "defined tags' type indices differ", .{});
+    const nti = f.tag_import_types.len;
+    if (m.tag_type_indices.len < nti or !std.mem.eql(u32, f.tag_import_types, m.tag_type_indices[0..nti]))
+        return try p(a, "imported tags' type indices differ", .{});
     const dtables = m.tables[@min(f.table_imports.len, m.tables.len)..];
     if (dtables.len != f.tables.len) return try p(a, "table count: parsed {d}, decoded {d}", .{ f.tables.len, dtables.len });
     for (f.tables, dtables, 0..) |pt, tt, i| {
@@ -5153,6 +5203,12 @@ fn compareFacts(a: std.mem.Allocator, f: *const Facts, m: *const Module) !?[]con
         const plen = if (pe.expr_form) pe.exprs.len else pe.funcs.len;
         const dlen = de.funcs.len + de.exprs.len;
         if (plen != dlen) return try p(a, "element segment {d}: parsed {d} items, decoded {d}", .{ i, plen, dlen });
+        // A segment written with function INDICES: each index, whichever form the encoder chose (a plain index
+        // list, or `ref.func` expressions for a typed segment).
+        if (!pe.expr_form) for (f.elem_funcs[i], 0..) |want, k| {
+            const got: ?u32 = if (de.funcs.len > 0) de.funcs[k] else refFuncIndex(de.exprs[k]);
+            if (got != want) return try p(a, "element segment {d}: item {d} names function {?d}, parsed {d}", .{ i, k, got, want });
+        };
     }
     // ---- data segments: mode, memory, bytes ----
     if (m.data.len != f.datas.len) return try p(a, "data segment count: parsed {d}, decoded {d}", .{ f.datas.len, m.data.len });
@@ -5174,7 +5230,7 @@ fn compareFacts(a: std.mem.Allocator, f: *const Facts, m: *const Module) !?[]con
         };
         if (!std.mem.eql(u8, pe.name, de.name) or pe.kind != dk or pe.index != de.index) return try p(a, "export {d} (\"{s}\") differs", .{ i, pe.name });
     }
-    if ((m.start != null) != f.has_start) return try p(a, "start: parsed {}, decoded {}", .{ f.has_start, m.start != null });
+    if (m.start != f.start) return try p(a, "start: parsed function {?d}, decoded {?d}", .{ f.start, m.start });
     return null;
 }
 
@@ -5191,6 +5247,13 @@ fn vtList(a: std.mem.Allocator, vs: []const V) ![]const u8 {
         try s.appendSlice(a, try vtName(a, v));
     }
     return s.items;
+}
+
+/// The function index of a `ref.func f; end` element expression, or null for any other expression.
+fn refFuncIndex(expr: []const u8) ?u32 {
+    if (expr.len < 3 or expr[0] != @intFromEnum(Op.ref_func)) return null;
+    var r = Reader.init(expr[1..]);
+    return r.readVarU32() catch null;
 }
 
 fn sameVals(x: []const V, y: []const V) bool {
@@ -10758,7 +10821,7 @@ test "the round-trip check reports a fact that did not come back" {
     const a = arena.allocator();
     const forms = try sexpr.parseAll(a,
         \\(module (rec (type (sub (struct (field (mut i32))))) (type (func)))
-        \\  (memory 1 2) (global (mut i32) (i32.const 0)) (func) (elem declare func 0) (data "x"))
+        \\  (memory 1 2) (global (mut i32) (i32.const 0)) (func) (func (param i32)) (elem declare func 0) (data "x") (start 0))
     );
     var facts: Facts = undefined;
     const bytes = try assembleWithFacts(a, forms[0].asList().?, &facts);
@@ -10802,6 +10865,28 @@ test "the round-trip check reports a fact that did not come back" {
                 x.elems = v;
             }
         }.f },
+        .{ .name = "start index", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                _ = al;
+                x.start = (x.start orelse 0) + 1;
+            }
+        }.f },
+        .{ .name = "a function's type", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                const v = try al.dupe(u32, x.func_types);
+                v[0] +%= 1;
+                x.func_types = v;
+            }
+        }.f },
+        .{ .name = "an element item", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                const v = try al.dupe([]const u32, x.elem_funcs);
+                const items = try al.dupe(u32, v[0]);
+                items[0] +%= 1;
+                v[0] = items;
+                x.elem_funcs = v;
+            }
+        }.f },
         .{ .name = "data bytes", .apply = struct {
             fn f(x: *Facts, al: std.mem.Allocator) !void {
                 const v = try al.dupe(DataSeg, x.datas);
@@ -10818,4 +10903,30 @@ test "the round-trip check reports a fact that did not come back" {
             return error.TamperNotReported;
         }
     }
+}
+
+fn instantiateDeepConst(gpa: std.mem.Allocator, mod: *Module) !void {
+    var inst: interp.Instance = undefined;
+    try inst.instantiateWithImports(gpa, mod, .{});
+    defer inst.deinit();
+    const res = try inst.invoke("g", &.{});
+    defer gpa.free(res);
+    try std.testing.expectEqual(@as(i32, 1 + 40), interp.asI32(res[0]));
+}
+
+// 🔒 Review round 9 (hardening F4): instantiation under EVERY allocation failure, with leak checking. It found
+// a double free in `TypeRegistry.internModule` (a failed `groups.put` left the key in `keys` after freeing it)
+// and checks the constant-expression evaluator's heap stack (R8-B3) on its failure paths: an expression 41
+// values deep in a global, an element offset and a data offset.
+test "review round 9: instantiation is clean under every allocation failure" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sb: std.ArrayList(u8) = .empty;
+    for (0..41) |_| try sb.appendSlice(a, "(i32.const 1) ");
+    for (0..40) |_| try sb.appendSlice(a, "i32.add ");
+    const ex = sb.items;
+    const src = try std.fmt.allocPrint(a, "(module (memory 1) (table 64 funcref) (global $g i32 {s}) (elem (offset {s}) funcref) (data (offset {s}) \"x\") (func (export \"g\") (result i32) global.get $g))", .{ ex, ex, ex });
+    var m = try Module.decode(a, try assemble(a, src));
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, instantiateDeepConst, .{&m});
 }

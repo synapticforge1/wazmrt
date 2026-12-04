@@ -1,0 +1,74 @@
+[
+  [
+    "capi-stdout-positional",
+    "src/capi.zig",
+    "    st.out_writer = .initStreaming(std_out, io, obuf);",
+    "    st.out_writer = .init(std_out, io, obuf);"
+  ],
+  [
+    "wasi-no-flush-other",
+    "src/wasi.zig",
+    "            (if (e.* == .stdout) w.stderr else w.stdout).flush() catch return ret(results, errno.io);\n",
+    ""
+  ],
+  [
+    "start-exit-as-trap",
+    "src/capi.zig",
+    "        if (slot.tookExit(err)) break :start;",
+    "        if (false and slot.tookExit(err)) break :start;"
+  ],
+  [
+    "registry-double-free",
+    "src/interp.zig",
+    "                errdefer _ = self.keys.pop();\n",
+    ""
+  ],
+  [
+    "features-diag-on-stdout",
+    "src/main.zig",
+    "            cli_features = parseFeatures(rest[i + 1], cli_features, diagOut(out)) catch return exit_failure;",
+    "            cli_features = parseFeatures(rest[i + 1], cli_features, out) catch return exit_failure;"
+  ],
+  [
+    "wast-usage-on-stdout",
+    "src/main.zig",
+    "try diagOut(out).print(\"usage: wazmrt wast <file|dir>... [-v]\\n\", .{});",
+    "try out.print(\"usage: wazmrt wast <file|dir>... [-v]\\n\", .{});"
+  ],
+  [
+    "pin-failure-exits-0",
+    "src/main.zig",
+    "        try diagOut(out).print(\"error: cannot stat '{s}': {s}\\n\", .{ target.?, @errorName(e) });\n        return exit_failure;",
+    "        try diagOut(out).print(\"error: cannot stat '{s}': {s}\\n\", .{ target.?, @errorName(e) });\n        return 0;"
+  ],
+  [
+    "rt-start-index-unchecked",
+    "src/wat.zig",
+    "    if (m.start != f.start) return try p(a, \"start: parsed function {?d}, decoded {?d}\", .{ f.start, m.start });",
+    "    if ((m.start != null) != (f.start != null)) return try p(a, \"start: parsed function {?d}, decoded {?d}\", .{ f.start, m.start });"
+  ],
+  [
+    "rt-start-written-as-0",
+    "src/wat.zig",
+    "        try uleb(a, &s, try resolveByName(func_names.items, ref));\n        try emitSection(a, &out, 8, s.items);",
+    "        _ = try resolveByName(func_names.items, ref);\n        try uleb(a, &s, 0);\n        try emitSection(a, &out, 8, s.items);"
+  ],
+  [
+    "rt-func-types-unchecked",
+    "src/wat.zig",
+    "    if (!std.mem.eql(u32, f.func_types, m.functions)) return try p(a, \"defined functions' type indices differ\", .{});",
+    "    if (false and !std.mem.eql(u32, f.func_types, m.functions)) return try p(a, \"defined functions' type indices differ\", .{});"
+  ],
+  [
+    "exact-index-as-s33-again",
+    "src/Module.zig",
+    "        var probe = r.*;\n        _ = probe.readVarU32() catch |e| {\n            r.mark = probe.mark;\n            return e;\n        };\n",
+    ""
+  ],
+  [
+    "exact-instr-index-as-s33",
+    "src/opcode.zig",
+    "        // The index after `exact` is a U32 in wasm-tools (review round 9): its encoding fault is var_u32's.\n        var probe = r.*;\n        _ = probe.readVarU32() catch |e| {\n            r.mark = probe.mark;\n            return e;\n        };\n",
+    ""
+  ]
+]

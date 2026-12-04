@@ -4,6 +4,10 @@ Load-bearing choices and gotchas that must not be silently reverted. Dated; newe
 
 ## Decisions of 2026-12-02 (review rounds 7–8; owner words quoted)
 
+- 🔒 **Every writer and reader on an INHERITED handle (stdin, stdout, stderr — CLI and C ABI) is STREAMING, never
+  positional** (review round 9): it writes at the OS file position, which a redirect — append included — and every
+  other user of the handle share. The diagnostic writer is unbuffered and `diagOut` flushes stdout first, so a
+  merged stream keeps the order things were written.
 - 🔒 **CLI streams: stdout carries RESULTS, stderr carries DIAGNOSTICS; output that could not be written FAILS the
   run** ("we need to be able to write the output"; contract v47, `interop-cli-errors.md` §2.3). Results: the
   summary, `validation: OK` / `FAILED`, an export's results, the guest's fd 1. Diagnostics: `error:`,

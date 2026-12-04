@@ -31,7 +31,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
 
     var stdout_buffer: [4096]u8 = undefined;
-    var writer: Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
+    var writer: Io.File.Writer = .initStreaming(.stdout(), io, &stdout_buffer);
     const out = &writer.interface;
     defer out.flush() catch {};
 
@@ -84,7 +84,9 @@ pub fn main(init: std.process.Init) !void {
     // ceiling was red on every run here, and a gate that is always red hides the overrun it exists to
     // catch. GitHub Actions sets `CI=true`; CI builds in one fixed place and grades it. Locally the
     // size is still MEASURED and printed, marked as not graded — never reported as OK.
-    const in_ci = if (init.environ_map.get("CI")) |v| std.mem.eql(u8, v, "true") else false;
+    // Any value but empty, `0` and `false` (review round 9, hardening): GitHub sets `true`, other CI systems
+    // `1` or `TRUE`, and reading only `true` left the lib ungraded there — a fail-open.
+    const in_ci = if (init.environ_map.get("CI")) |v| !(v.len == 0 or std.mem.eql(u8, v, "0") or std.ascii.eqlIgnoreCase(v, "false")) else false;
     var ci_only: usize = 0;
 
     try out.print("\n  Size gate ({s})\n", .{ceilings_path});

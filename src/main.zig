@@ -27,11 +27,17 @@ pub fn main(init: std.process.Init) !void {
     const arena: std.mem.Allocator = init.arena.allocator();
     const io = init.io;
 
+    // 🔒 STREAMING, not positional (review round 9: security F1, hardening F1). A positional writer keeps its
+    // OWN offset from 0 and writes there, ignoring the file's: `wazmrt … >> log` overwrote the log from its
+    // first byte, and `> f 2>&1` let the stdout and stderr writers overwrite each other. Streaming writes at the
+    // OS file position, which is what a redirect (append included) promises.
     var stdout_buffer: [4096]u8 = undefined;
-    var stdout_file_writer: Io.File.Writer = .init(wazmrt.stdio.stdout(), io, &stdout_buffer);
+    var stdout_file_writer: Io.File.Writer = .initStreaming(wazmrt.stdio.stdout(), io, &stdout_buffer);
     const out = &stdout_file_writer.interface;
-    var stderr_buffer: [4096]u8 = undefined;
-    var stderr_file_writer: Io.File.Writer = .init(wazmrt.stdio.stderr(), io, &stderr_buffer);
+    // UNBUFFERED (review round 9, hardening F2): a diagnostic is written the moment it is made, after
+    // `diagOut` has flushed stdout — so `2>&1` shows stdout and stderr in the order they were written.
+    // Buffered, every stderr line arrived before every stdout line still in the stdout buffer.
+    var stderr_file_writer: Io.File.Writer = .initStreaming(wazmrt.stdio.stderr(), io, &.{});
     diag_writer = &stderr_file_writer.interface;
 
     const code = run(init, arena, io, out) catch |e| blk: {
@@ -55,9 +61,12 @@ pub fn main(init: std.process.Init) !void {
 /// subcommand with ONE buffer: then a diagnostic lands in that buffer, as before.
 var diag_writer: ?*Io.Writer = null;
 
-/// The writer a diagnostic goes to: stderr in the CLI, `out` in a unit test (`diag_writer`).
+/// The writer a diagnostic goes to: stderr in the CLI, `out` in a unit test (`diag_writer`). Flushes `out`
+/// first, so what was printed before the diagnostic reaches a merged stream (`2>&1`) before it (round 9).
 fn diagOut(out: *Io.Writer) *Io.Writer {
-    return diag_writer orelse out;
+    const d = diag_writer orelse return out;
+    out.flush() catch {}; // a failure is kept in the writer's `err`, and `outputVerdict` reports it
+    return d;
 }
 
 /// 🔒 **Output that could not be written is a FAILED run** (owner, 2026-12-02: "we need to be able to write
@@ -119,20 +128,17 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
 
     // `wazmrt pin <file> [--db <path>]` — hash a module for the pin DB (Phase 5).
     if (std.mem.eql(u8, args[1], "pin")) {
-        try pinSubcommand(arena, io, out, args[2..]);
-        return 0;
+        return try pinSubcommand(arena, io, out, args[2..]);
     }
 
     // Publisher-side signing tools (authenticity):
     //   wazmrt keygen [--out <name>]                    — new Ed25519 keypair
     //   wazmrt sign <in> <out> --key <keyfile>          — sign a module
     if (std.mem.eql(u8, args[1], "keygen")) {
-        try keygenSubcommand(arena, io, out, args[2..]);
-        return 0;
+        return try keygenSubcommand(arena, io, out, args[2..]);
     }
     if (std.mem.eql(u8, args[1], "sign")) {
-        try signSubcommand(arena, io, out, args[2..]);
-        return 0;
+        return try signSubcommand(arena, io, out, args[2..]);
     }
 
     // 🤝 **The sibling's subcommand spellings** (`interop.md` §2.1, v20 — Track B-c4). wazmrt
@@ -183,7 +189,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
             argi += 1;
             break :blk args[argi - 1]["--features=".len..];
         } else break;
-        cli_features = parseFeatures(spec, cli_features, out) catch return exit_failure;
+        cli_features = parseFeatures(spec, cli_features, diagOut(out)) catch return exit_failure;
     }
     if (argi >= args.len) {
         try diagOut(out).print("error: --features given with no module\n", .{});
@@ -447,7 +453,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
         };
         // Pass the GUEST's own exit code through: `proc_exit(1)` used to be
         // merely printed as "(exit 1)" while the process still exited 0.
-        if (code != 0) try out.print("(exit {d})\n", .{code});
+        if (code != 0) try diagOut(out).print("(exit {d})\n", .{code}); // a wazmrt note, not the guest's output (round 9)
         return std.math.cast(u8, code) orelse exit_failure;
     }
 
@@ -771,7 +777,7 @@ fn watSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
         in_path = a;
     }
     const src_path = in_path orelse {
-        try out.print("usage: wazmrt wat <file.wat> [-o <out.wasm>]\n", .{});
+        try diagOut(out).print("usage: wazmrt wat <file.wat> [-o <out.wasm>]\n", .{});
         return exit_failure;
     };
 
@@ -829,12 +835,12 @@ fn wastSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []con
             continue;
         }
         if (std.mem.eql(u8, a, "--features") and i + 1 < rest.len) {
-            cli_features = parseFeatures(rest[i + 1], cli_features, out) catch return exit_failure;
+            cli_features = parseFeatures(rest[i + 1], cli_features, diagOut(out)) catch return exit_failure;
             i += 1;
             continue;
         }
         if (std.mem.startsWith(u8, a, "--features=")) {
-            cli_features = parseFeatures(a["--features=".len..], cli_features, out) catch return exit_failure;
+            cli_features = parseFeatures(a["--features=".len..], cli_features, diagOut(out)) catch return exit_failure;
             continue;
         }
         // No guest argv in this mode, so a single dash is a host position too (§2.4a item 4).
@@ -845,7 +851,7 @@ fn wastSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []con
         try targets.append(arena, a);
     }
     if (targets.items.len == 0) {
-        try out.print("usage: wazmrt wast <file|dir>... [-v]\n", .{});
+        try diagOut(out).print("usage: wazmrt wast <file|dir>... [-v]\n", .{});
         return exit_failure;
     }
     if (cli_features.incoherent()) |pair| {
@@ -960,7 +966,7 @@ fn printExportList(out: *Io.Writer, module: *const wazmrt.Module) !void {
     try out.print("\n", .{});
 }
 
-fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []const []const u8) !void {
+fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []const []const u8) !u8 {
     var target: ?[]const u8 = null;
     var db_path: ?[]const u8 = null;
     var i: usize = 0;
@@ -973,31 +979,31 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
         }
     }
     if (target == null) {
-        try out.print("usage: wazmrt pin <file|dir> [--db <path>]\n", .{});
-        return;
+        try diagOut(out).print("usage: wazmrt pin <file|dir> [--db <path>]\n", .{});
+        return exit_failure;
     }
 
     const st = Io.Dir.cwd().statFile(io, target.?, .{}) catch |e| {
         try diagOut(out).print("error: cannot stat '{s}': {s}\n", .{ target.?, @errorName(e) });
-        return;
+        return exit_failure;
     };
 
     var entries: std.ArrayList(PinEntry) = .empty;
     if (st.kind == .directory) {
         collectDirPins(arena, io, out, target.?, &entries) catch |e| {
             try diagOut(out).print("error: cannot scan '{s}': {s}\n", .{ target.?, @errorName(e) });
-            return;
+            return exit_failure;
         };
         if (entries.items.len == 0) {
             try out.print("(no .wasm/.wat files under {s})\n", .{target.?});
-            return;
+            return 0; // nothing to pin is a result, not a failure
         }
         // Deterministic output regardless of directory-iteration order.
         std.mem.sort(PinEntry, entries.items, {}, pinEntryLess);
     } else {
         const hex = hashModuleFile(arena, io, target.?) catch |e| {
             try diagOut(out).print("error: cannot pin '{s}': {s}\n", .{ target.?, @errorName(e) });
-            return;
+            return exit_failure;
         };
         try entries.append(arena, .{ .hex = hex, .label = target.? });
     }
@@ -1006,10 +1012,11 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
     if (db_path) |p| {
         appendPinLines(arena, io, p, entries.items) catch |e| {
             try diagOut(out).print("error: cannot append to pin DB '{s}': {s}\n", .{ p, @errorName(e) });
-            return;
+            return exit_failure;
         };
         try out.print("pinned {d} module(s) to {s}\n", .{ entries.items.len, p });
     }
+    return 0;
 }
 
 /// Hash the module at `path`, assembling a `.wat` first so the pinned digest
@@ -1078,7 +1085,7 @@ fn appendPinLines(arena: std.mem.Allocator, io: Io, path: []const u8, entries: [
 /// the **private** seed (hex) to `<name>.key` and prints the **public** key hex
 /// to embed as the verifier's trust anchor. The private key file must be kept
 /// secret (a production signer would hold it in an HSM/YubiKey/KMS instead).
-fn keygenSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []const []const u8) !void {
+fn keygenSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []const []const u8) !u8 {
     const name = subcommandFlagValue(rest, "--out") orelse "wazmrt_root";
     const kp = wazmrt.sign.Ed25519.KeyPair.generate(io); // entropy from the Io
     const seed_hex = wazmrt.pin.toHex(kp.secret_key.seed());
@@ -1101,17 +1108,18 @@ fn keygenSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []c
         .flags = .{ .permissions = key_perms },
     }) catch |e| {
         try diagOut(out).print("error: cannot write '{s}': {s}\n", .{ key_path, @errorName(e) });
-        return;
+        return exit_failure;
     };
     try out.print("wrote private key: {s}  (KEEP SECRET)\n", .{key_path});
     try out.print("public key (embed as sign.embedded_root_key):\n  {s}\n", .{&pub_hex});
+    return 0;
 }
 
 /// `wazmrt sign <in.wasm|.wat> <out.wasm> --key <keyfile>` — sign a module with
 /// the private key and write the signed module (original bytes + a `"signature"`
 /// custom section). The signed module still runs in any runtime; wazmrt (with a
 /// matching embedded root key) authenticates it before executing.
-fn signSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []const []const u8) !void {
+fn signSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []const []const u8) !u8 {
     const keyfile = subcommandFlagValue(rest, "--key");
     var pos: [2][]const u8 = undefined;
     var n: usize = 0;
@@ -1128,43 +1136,44 @@ fn signSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []con
         }
     }
     if (n < 2 or keyfile == null) {
-        try out.print("usage: wazmrt sign <in.wasm|.wat> <out.wasm> --key <keyfile>\n", .{});
-        return;
+        try diagOut(out).print("usage: wazmrt sign <in.wasm|.wat> <out.wasm> --key <keyfile>\n", .{});
+        return exit_failure;
     }
     const in_path = pos[0];
     const out_path = pos[1];
 
     var bytes: []const u8 = Io.Dir.cwd().readFileAlloc(io, in_path, arena, .limited(64 << 20)) catch |e| {
         try diagOut(out).print("error: cannot read '{s}': {s}\n", .{ in_path, @errorName(e) });
-        return;
+        return exit_failure;
     };
     if (std.mem.endsWith(u8, in_path, ".wat")) bytes = wazmrt.wat.assemble(arena, bytes) catch |e| {
         try diagOut(out).print("error: cannot assemble '{s}': {s}\n", .{ in_path, @errorName(e) });
-        return;
+        return exit_failure;
     };
 
     const key_text = Io.Dir.cwd().readFileAlloc(io, keyfile.?, arena, .limited(1 << 16)) catch |e| {
         try diagOut(out).print("error: cannot read key '{s}': {s}\n", .{ keyfile.?, @errorName(e) });
-        return;
+        return exit_failure;
     };
     const seed = wazmrt.pin.parseHex(std.mem.trim(u8, key_text, " \t\r\n")) orelse {
         try diagOut(out).print("error: '{s}' is not a 64-hex-char Ed25519 seed\n", .{keyfile.?});
-        return;
+        return exit_failure;
     };
     const kp = wazmrt.sign.Ed25519.KeyPair.generateDeterministic(seed) catch {
         try diagOut(out).print("error: invalid signing key\n", .{});
-        return;
+        return exit_failure;
     };
     const signed = wazmrt.sign.signModule(arena, bytes, kp) catch |e| {
         try diagOut(out).print("error: cannot sign: {s}\n", .{@errorName(e)});
-        return;
+        return exit_failure;
     };
     Io.Dir.cwd().writeFile(io, .{ .sub_path = out_path, .data = signed }) catch |e| {
         try diagOut(out).print("error: cannot write '{s}': {s}\n", .{ out_path, @errorName(e) });
-        return;
+        return exit_failure;
     };
     const pub_hex = wazmrt.pin.toHex(kp.public_key.bytes);
     try out.print("signed {s} -> {s}\n  public key: {s}\n", .{ in_path, out_path, &pub_hex });
+    return 0;
 }
 
 const windows = @import("builtin").os.tag == .windows;
@@ -1651,7 +1660,7 @@ fn subcommandFlagValue(rest: []const []const u8, name: []const u8) ?[]const u8 {
 /// (default No), so a closed or redirected stdin can never mean "yes".
 fn promptYesNo(io: Io) bool {
     var buf: [64]u8 = undefined;
-    var r: Io.File.Reader = .init(wazmrt.stdio.stdin(), io, &buf);
+    var r: Io.File.Reader = .initStreaming(wazmrt.stdio.stdin(), io, &buf);
     const line = r.interface.takeDelimiterExclusive('\n') catch return false;
     const t = std.mem.trim(u8, line, " \t\r");
     return t.len > 0 and (t[0] == 'y' or t[0] == 'Y');
@@ -1907,12 +1916,13 @@ fn runWasi(
     const interp = wazmrt.interp;
 
     var stderr_buffer: [4096]u8 = undefined;
-    var stderr_file_writer: Io.File.Writer = .init(wazmrt.stdio.stderr(), io, &stderr_buffer);
+    var stderr_file_writer: Io.File.Writer = .initStreaming(wazmrt.stdio.stderr(), io, &stderr_buffer);
     const err_w = diag_writer orelse &stderr_file_writer.interface;
     defer err_w.flush() catch {};
 
     var stdin_buffer: [4096]u8 = undefined;
-    var stdin_file_reader: Io.File.Reader = .init(wazmrt.stdio.stdin(), io, &stdin_buffer);
+    // Streaming: a positional reader re-read stdin from byte 0, whatever the shell had already consumed.
+    var stdin_file_reader: Io.File.Reader = .initStreaming(wazmrt.stdio.stdin(), io, &stdin_buffer);
 
     // No seed: `random_get` is a CSPRNG seeded lazily from OS entropy inside
     // `Wasi` (it used to be a timestamp-seeded Xoshiro256++). See `Wasi.csprng`.
@@ -3015,4 +3025,39 @@ test "diagnostics go to stderr, not to the output" {
     try std.testing.expectEqualStrings("", o.buffered());
     try std.testing.expect(std.mem.startsWith(u8, e.buffered(), "error: unknown flag '--bogus'\n"));
     try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "error: '--verify' came after a non-flag argument") != null);
+}
+
+// 🔒 Review round 9 (basic F1, F2): `--features` diagnostics and failed-usage text go to the DIAGNOSTIC stream,
+// and `pin` / `sign` report failure with exit status 1 — they printed to stdout and always returned 0.
+test "review round 9: --features and usage diagnostics on stderr; pin and sign fail with 1" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const tio = std.testing.io;
+    var obuf: [2048]u8 = undefined;
+    var ebuf: [2048]u8 = undefined;
+    var o: Io.Writer = .fixed(&obuf);
+    var e: Io.Writer = .fixed(&ebuf);
+    diag_writer = &e;
+    defer diag_writer = null;
+
+    try std.testing.expectEqual(exit_failure, try wastSubcommand(arena, tio, &o, &.{ "--features", "bogus", "x.wast" }));
+    try std.testing.expectEqualStrings("", o.buffered());
+    try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "unknown proposal 'bogus'") != null);
+
+    e = .fixed(&ebuf);
+    try std.testing.expectEqual(exit_failure, try wastSubcommand(arena, tio, &o, &.{}));
+    try std.testing.expectEqualStrings("", o.buffered());
+    try std.testing.expect(std.mem.startsWith(u8, e.buffered(), "usage: wazmrt wast"));
+
+    e = .fixed(&ebuf);
+    try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{}));
+    try std.testing.expect(std.mem.startsWith(u8, e.buffered(), "usage: wazmrt pin"));
+    e = .fixed(&ebuf);
+    try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{"no-such-file.wat"}));
+    try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "cannot stat 'no-such-file.wat'") != null);
+    e = .fixed(&ebuf);
+    try std.testing.expectEqual(exit_failure, try signSubcommand(arena, tio, &o, &.{}));
+    try std.testing.expect(std.mem.startsWith(u8, e.buffered(), "usage: wazmrt sign"));
+    try std.testing.expectEqualStrings("", o.buffered());
 }

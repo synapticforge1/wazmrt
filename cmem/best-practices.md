@@ -1095,6 +1095,11 @@ release's, S1 when the behaviour input has no lines, and the size gate when it m
 Each guard went in BEFORE its first green run. A clean verdict over an empty comparison is the most
 convincing false pass there is. — S1 / S2, 2026-10-23 (the size gate's lesson, Track B-e)
 
+- 🎓 **A handle you INHERIT is shared: never write it at your own offsets** (review round 9). std's default file
+  writer is positional — it counts from 0 and writes there — which is right for a file the program opened and
+  owns, and wrong for stdout: `>> log` was overwritten, and two writers on one file (`2>&1`, two C ABI
+  instances) erased each other. Every test passed, because tests write to pipes and fresh files. Test the
+  redirect shapes users actually type: `>>`, `> f 2>&1`, a pre-written file.
 - 🎓 **Re-derive a "blocked" from the item's OWN definition before carrying it forward** (2026-12-04, roadmap B-a).
   The emitter round-trip test sat "blocked: wazmrt has no disassembler" for 2½ months, while its own scope
   compared the parser's record with the DECODER's model — no disassembler involved. The owner's question "why
