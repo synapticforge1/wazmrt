@@ -1095,6 +1095,10 @@ release's, S1 when the behaviour input has no lines, and the size gate when it m
 Each guard went in BEFORE its first green run. A clean verdict over an empty comparison is the most
 convincing false pass there is. — S1 / S2, 2026-10-23 (the size gate's lesson, Track B-e)
 
+- 🎓 **Re-derive a "blocked" from the item's OWN definition before carrying it forward** (2026-12-04, roadmap B-a).
+  The emitter round-trip test sat "blocked: wazmrt has no disassembler" for 2½ months, while its own scope
+  compared the parser's record with the DECODER's model — no disassembler involved. The owner's question "why
+  can't we check it then?" undid it in one read. A blocker is a claim; check it like one.
 - 🎓 **Test a library through its LIBRARY entry points, not only through the CLI that wraps it** (round 8, R8-H1).
   The C ABI's WASI output was never flushed; every test passed because they ran through the CLI, whose exit
   flushes. Whatever the process boundary does for free — flushing, freeing, closing — a library caller does not

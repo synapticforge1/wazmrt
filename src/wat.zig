@@ -495,6 +495,43 @@ pub fn assemble(a: std.mem.Allocator, src: []const u8) Error![]const u8 {
 
 /// Assemble a parsed `(module …)` form (`module[0]` is the `module` keyword).
 pub fn assembleModule(a: std.mem.Allocator, module: []const Sexpr) Error![]const u8 {
+    return assembleWithFacts(a, module, null);
+}
+
+/// 🔒 **What the PARSER recorded about a module, for the round-trip check** (roadmap B-a, owner 2026-12-04:
+/// "yes" to building it). The emitter rebuilds the binary from a SUBSET of these facts, and the failure that
+/// shape produces is not a crash: a valid module, just not the one the text described — wasmrt's emitter
+/// dropped four such facts (an element segment's reftype, finality, a rec group's extent, an immediate), each
+/// found by accident. `roundTrip` decodes the bytes and compares every fact here with what came back: a fact
+/// the parser holds and the decoded module lacks is one the emitter dropped. Slices borrow the assembler's
+/// arena; `mem` is copied because its element type is local to `assembleWithFacts`.
+pub const Facts = struct {
+    sigs: []const Sig,
+    gc_types: []const GcTypeDef,
+    finals: []const bool,
+    supers: []const ?Sexpr,
+    type_group_size: []const u32,
+    /// Each import's kind in SOURCE order: 0 func, 1 table, 2 memory, 3 global, 4 tag.
+    import_kinds: []const u8,
+    table_imports: []const ImportedTable,
+    mem_imports: []const ImportedMemory,
+    global_imports: []const ImportedGlobal,
+    func_import_count: usize,
+    tag_import_count: usize,
+    func_count: usize,
+    tag_count: usize,
+    tables: []const TableDef,
+    mems: []const Module.Limits,
+    globals: []const GlobalDef,
+    elems: []const ElemDef,
+    datas: []const DataSeg,
+    exports: []const ExportDef,
+    has_start: bool,
+};
+
+/// `assembleModule`, also filling `facts` (when given) with what the parser recorded — at the point the type
+/// space is complete and before anything is emitted.
+pub fn assembleWithFacts(a: std.mem.Allocator, module: []const Sexpr, facts: ?*Facts) Error![]const u8 {
     NameIndex.reset(); // no name index outlives the module it was built for (review HARD-7)
     defer NameIndex.reset();
     var funcs: List(Func) = .empty;
@@ -1205,6 +1242,35 @@ pub fn assembleModule(a: std.mem.Allocator, module: []const Sexpr) Error![]const
     // answered "index out of range, not my problem" and let an import keep a
     // signature its own text contradicted. See `PendingTypeUse` (Track B-d).
     try checkPendingTypeUses(&sigs, pending_typeuse.items);
+
+    if (facts) |fp| {
+        const kinds = try a.alloc(u8, import_order.items.len);
+        for (import_order.items, kinds) |k, *d| d.* = @intFromEnum(k);
+        const mems = try a.alloc(Module.Limits, memories.items.len);
+        for (memories.items, mems) |m, *d| d.* = .{ .min = m.min, .max = m.max, .shared = m.shared, .is64 = m.is64, .page_size_log2 = m.page_size_log2 };
+        fp.* = .{
+            .sigs = sigs.items,
+            .gc_types = gc_types.items,
+            .finals = deco.finals.items,
+            .supers = deco.supers.items,
+            .type_group_size = type_group_size.items,
+            .import_kinds = kinds,
+            .table_imports = table_imports.items,
+            .mem_imports = mem_imports.items,
+            .global_imports = global_imports.items,
+            .func_import_count = func_imports.items.len,
+            .tag_import_count = tag_imports.items.len,
+            .func_count = funcs.items.len,
+            .tag_count = tag_types.items.len,
+            .tables = tables.items,
+            .mems = mems,
+            .globals = globals.items,
+            .elems = elems.items,
+            .datas = datas.items,
+            .exports = exports.items,
+            .has_start = start_ref != null,
+        };
+    }
 
     var out: List(u8) = .empty;
     try out.appendSlice(a, &.{ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 }); // header
@@ -4976,6 +5042,175 @@ fn sleb(a: std.mem.Allocator, out: *List(u8), value: i64) Error!void {
 // --- Tests -----------------------------------------------------------------
 
 const Module = @import("Module.zig");
+
+/// 🔒 **The round-trip check** (roadmap B-a): assemble `module` recording what the parser saw, DECODE the
+/// bytes with wazmrt's own decoder, and compare every recorded fact with what came back. Null when all came
+/// back; otherwise the first fact that did not, in words. An assembly or decode refusal is returned as its
+/// error — no module was produced, so there is nothing to compare. No disassembler is needed: the comparison
+/// is between two in-memory models, the parser's and the decoder's.
+pub fn roundTrip(a: std.mem.Allocator, module: []const Sexpr) !?[]const u8 {
+    var facts: Facts = undefined;
+    const bytes = try assembleWithFacts(a, module, &facts);
+    var m = try Module.decode(a, bytes);
+    defer m.deinit();
+    return compareFacts(a, &facts, &m);
+}
+
+fn compareFacts(a: std.mem.Allocator, f: *const Facts, m: *const Module) !?[]const u8 {
+    const p = std.fmt.allocPrint;
+    // ---- the type section: kind, signature / fields, finality, a supertype's presence, rec-group extent ----
+    if (m.comp_types.len != f.sigs.len) return try p(a, "type count: parsed {d}, decoded {d}", .{ f.sigs.len, m.comp_types.len });
+    for (f.sigs, 0..) |sig, i| {
+        const gc: GcTypeDef = if (i < f.gc_types.len) f.gc_types[i] else .func;
+        const ct = m.comp_types[i];
+        if (@as(Module.CompKind, switch (gc) {
+            .func => .func,
+            .@"struct" => .@"struct",
+            .array => .array,
+        }) != ct.kind()) return try p(a, "type {d}: parsed {s}, decoded {s}", .{ i, @tagName(gc), @tagName(ct.kind()) });
+        switch (gc) {
+            .func => {
+                if (!sameVals(sig.params, ct.func.params)) return try p(a, "type {d}: parsed params {s}, decoded {s}", .{ i, try vtList(a, sig.params), try vtList(a, ct.func.params) });
+                if (!sameVals(sig.results, ct.func.results)) return try p(a, "type {d}: parsed results {s}, decoded {s}", .{ i, try vtList(a, sig.results), try vtList(a, ct.func.results) });
+            },
+            .@"struct" => |fields| {
+                if (fields.len != ct.@"struct".len) return try p(a, "type {d}: parsed {d} fields, decoded {d}", .{ i, fields.len, ct.@"struct".len });
+                for (fields, ct.@"struct", 0..) |pf, df, k| if (!sameField(pf, df)) return try p(a, "type {d}: field {d} differs", .{ i, k });
+            },
+            .array => |pf| if (!sameField(pf, ct.array)) return try p(a, "type {d}: array element differs", .{i}),
+        }
+        const final = if (i < f.finals.len) f.finals[i] else true;
+        if (m.type_finals[i] != final) return try p(a, "type {d}: parsed final={}, decoded final={}", .{ i, final, m.type_finals[i] });
+        const has_super = i < f.supers.len and f.supers[i] != null;
+        if ((m.supertypes[i] != null) != has_super) return try p(a, "type {d}: parsed supertype={}, decoded supertype={}", .{ i, has_super, m.supertypes[i] != null });
+        const group = if (i < f.type_group_size.len) f.type_group_size[i] else 1;
+        if (m.rec_len[i] != group) return try p(a, "type {d}: parsed rec group of {d}, decoded {d}", .{ i, group, m.rec_len[i] });
+    }
+    // ---- imports, in source order, with each inline type ----
+    if (m.imports.len != f.import_kinds.len) return try p(a, "import count: parsed {d}, decoded {d}", .{ f.import_kinds.len, m.imports.len });
+    var ti: usize = 0;
+    var mi: usize = 0;
+    var gi: usize = 0;
+    for (m.imports, f.import_kinds, 0..) |im, k, i| {
+        const dk: u8 = switch (im.type) {
+            .func => 0,
+            .table => 1,
+            .memory => 2,
+            .global => 3,
+            .tag => 4,
+        };
+        if (dk != k) return try p(a, "import {d}: parsed kind {d}, decoded {d}", .{ i, k, dk });
+        switch (im.type) {
+            .table => |tt| {
+                const pt = f.table_imports[ti];
+                ti += 1;
+                if (!std.mem.eql(u8, pt.module, im.module) or !std.mem.eql(u8, pt.name, im.name)) return try p(a, "import {d}: names differ", .{i});
+                if (!pt.elem.eqlAsEncoded(tt.element) or pt.min != tt.limits.min or pt.max != tt.limits.max or pt.is64 != tt.limits.is64)
+                    return try p(a, "import {d}: table type differs", .{i});
+            },
+            .memory => |mt| {
+                const pm = f.mem_imports[mi];
+                mi += 1;
+                if (!std.mem.eql(u8, pm.module, im.module) or !std.mem.eql(u8, pm.name, im.name)) return try p(a, "import {d}: names differ", .{i});
+                if (!sameLimits(.{ .min = pm.min, .max = pm.max, .shared = pm.shared, .is64 = pm.is64, .page_size_log2 = pm.page_size_log2 }, mt.limits))
+                    return try p(a, "import {d}: memory type differs", .{i});
+            },
+            .global => |gt| {
+                const pg = f.global_imports[gi];
+                gi += 1;
+                if (!std.mem.eql(u8, pg.module, im.module) or !std.mem.eql(u8, pg.name, im.name)) return try p(a, "import {d}: names differ", .{i});
+                if (!pg.valtype.eqlAsEncoded(gt.content) or pg.mutable != gt.mutable) return try p(a, "import {d}: global type differs", .{i});
+            },
+            .func, .tag => {},
+        }
+    }
+    // ---- defined functions, tags, tables, memories, globals (the spaces put imports first) ----
+    if (m.functions.len != f.func_count) return try p(a, "function count: parsed {d}, decoded {d}", .{ f.func_count, m.functions.len });
+    if (m.tags.len != f.tag_count) return try p(a, "tag count: parsed {d}, decoded {d}", .{ f.tag_count, m.tags.len });
+    const dtables = m.tables[@min(f.table_imports.len, m.tables.len)..];
+    if (dtables.len != f.tables.len) return try p(a, "table count: parsed {d}, decoded {d}", .{ f.tables.len, dtables.len });
+    for (f.tables, dtables, 0..) |pt, tt, i| {
+        if (!pt.elem.eqlAsEncoded(tt.element) or pt.min != tt.limits.min or pt.max != tt.limits.max or pt.is64 != tt.limits.is64)
+            return try p(a, "table {d}: type differs", .{i});
+        if ((pt.init != null) != (tt.init_expr != null)) return try p(a, "table {d}: parsed initializer={}, decoded={}", .{ i, pt.init != null, tt.init_expr != null });
+    }
+    const dmems = m.memories[@min(f.mem_imports.len, m.memories.len)..];
+    if (dmems.len != f.mems.len) return try p(a, "memory count: parsed {d}, decoded {d}", .{ f.mems.len, dmems.len });
+    for (f.mems, dmems, 0..) |pl, mt, i| if (!sameLimits(pl, mt.limits)) return try p(a, "memory {d}: limits differ", .{i});
+    const dglobals = m.globals[@min(f.global_imports.len, m.globals.len)..];
+    if (dglobals.len != f.globals.len) return try p(a, "global count: parsed {d}, decoded {d}", .{ f.globals.len, dglobals.len });
+    for (f.globals, dglobals, 0..) |pg, gt, i| if (!pg.valtype.eqlAsEncoded(gt.content) or pg.mutable != gt.mutable)
+        return try p(a, "global {d}: type differs", .{i});
+    // ---- element segments: mode, table, reftype, form and length ----
+    if (m.elements.len != f.elems.len) return try p(a, "element segment count: parsed {d}, decoded {d}", .{ f.elems.len, m.elements.len });
+    for (f.elems, m.elements, 0..) |pe, de, i| {
+        if (!std.mem.eql(u8, @tagName(pe.mode), @tagName(de.mode))) return try p(a, "element segment {d}: parsed {s}, decoded {s}", .{ i, @tagName(pe.mode), @tagName(de.mode) });
+        if (pe.mode == .active and pe.table_index != de.table_index) return try p(a, "element segment {d}: table {d} became {d}", .{ i, pe.table_index, de.table_index });
+        // A segment of function INDICES can only be encoded with elemkind `func`, whose type is `(ref func)`
+        // (non-null); the parser records the `funcref` it reads the text as. Compared as the binary can say it.
+        const parsed_type: V = if (!pe.expr_form and pe.elem_type == .funcref) .funcref_nn else pe.elem_type;
+        if (!parsed_type.eqlAsEncoded(de.elem_type)) return try p(a, "element segment {d}: parsed reftype {s}, decoded {s}", .{ i, try vtName(a, parsed_type), try vtName(a, de.elem_type) });
+        const plen = if (pe.expr_form) pe.exprs.len else pe.funcs.len;
+        const dlen = de.funcs.len + de.exprs.len;
+        if (plen != dlen) return try p(a, "element segment {d}: parsed {d} items, decoded {d}", .{ i, plen, dlen });
+    }
+    // ---- data segments: mode, memory, bytes ----
+    if (m.data.len != f.datas.len) return try p(a, "data segment count: parsed {d}, decoded {d}", .{ f.datas.len, m.data.len });
+    for (f.datas, m.data, 0..) |pd, dd, i| {
+        const active = pd.offset_form != null;
+        if (active != dd.active) return try p(a, "data segment {d}: parsed active={}, decoded active={}", .{ i, active, dd.active });
+        if (active and pd.mem_index != dd.mem_index) return try p(a, "data segment {d}: memory {d} became {d}", .{ i, pd.mem_index, dd.mem_index });
+        if (!std.mem.eql(u8, pd.bytes, dd.bytes)) return try p(a, "data segment {d}: bytes differ", .{i});
+    }
+    // ---- exports and the start function ----
+    if (m.exports.len != f.exports.len) return try p(a, "export count: parsed {d}, decoded {d}", .{ f.exports.len, m.exports.len });
+    for (f.exports, m.exports, 0..) |pe, de, i| {
+        const dk: u8 = switch (de.type) {
+            .func => 0,
+            .table => 1,
+            .memory => 2,
+            .global => 3,
+            .tag => 4,
+        };
+        if (!std.mem.eql(u8, pe.name, de.name) or pe.kind != dk or pe.index != de.index) return try p(a, "export {d} (\"{s}\") differs", .{ i, pe.name });
+    }
+    if ((m.start != null) != f.has_start) return try p(a, "start: parsed {}, decoded {}", .{ f.has_start, m.start != null });
+    return null;
+}
+
+/// A value type in words for a mismatch report: its tag, or `ref`/`ref null` and the concrete index.
+fn vtName(a: std.mem.Allocator, v: V) ![]const u8 {
+    if (v.isConcrete()) return std.fmt.allocPrint(a, "(ref #{d} flags 0x{x})", .{ v.concreteIndex(), v.flagBits() });
+    return std.fmt.allocPrint(a, "{s}", .{std.enums.tagName(V, v) orelse "?"});
+}
+
+fn vtList(a: std.mem.Allocator, vs: []const V) ![]const u8 {
+    var s: std.ArrayList(u8) = .empty;
+    for (vs, 0..) |v, k| {
+        if (k > 0) try s.appendSlice(a, " ");
+        try s.appendSlice(a, try vtName(a, v));
+    }
+    return s.items;
+}
+
+fn sameVals(x: []const V, y: []const V) bool {
+    if (x.len != y.len) return false;
+    for (x, y) |u, w| if (!u.eqlAsEncoded(w)) return false;
+    return true;
+}
+
+fn sameField(pf: GcField, df: Module.FieldType) bool {
+    if (pf.mutable != df.mutable) return false;
+    return switch (pf.storage) {
+        .val => |v| df.storage == .val and df.storage.val.eqlAsEncoded(v),
+        .i8 => df.storage == .i8,
+        .i16 => df.storage == .i16,
+    };
+}
+
+fn sameLimits(x: Module.Limits, y: Module.Limits) bool {
+    return x.min == y.min and x.max == y.max and x.shared == y.shared and x.is64 == y.is64 and x.page_size_log2 == y.page_size_log2;
+}
 const interp = @import("interp.zig");
 const validate = @import("validate.zig").validate;
 
@@ -10465,4 +10700,122 @@ test "review HARD-7: the name index answers as the scan does — growth, a reuse
     var once = names;
     _ = NameIndex.find(once[0..100], "$n1");
     try std.testing.expectEqual(@as(usize, 0), NameIndex.lists.get(@intFromPtr(&once)).?.len);
+}
+
+// 🔒 Roadmap B-a (owner, 2026-12-04: "yes"): the assembler's ROUND-TRIP check. One module that exercises every
+// fact the check compares — rec groups, finality and supertypes, struct / array fields and their mutability
+// and packing, concrete references, every import kind with its inline type, defined tables (64-bit, with an
+// initializer), memories (64-bit, shared, 1-byte pages), globals, every element-segment mode and form,
+// active / passive data on a second memory, exports, start. `tools/roundtrip.zig` runs the same check over a
+// whole `.wast` corpus (`zig build roundtrip -Dtestsuite=<dir>`: 2,686 text modules, 0 mismatched, 2026-12-04).
+test "the round-trip check: every fact the parser records comes back from the decoder" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\(module
+        \\  (rec (type $s (sub (struct (field (mut i32)) (field i8))))
+        \\       (type $arr (array (mut i16))))
+        \\  (type $base (sub (struct)))
+        \\  (type $leaf (sub final $base (struct (field (mut (ref null $s))))))
+        \\  (type $ft (func (param i32 (ref null $s)) (result (ref $arr))))
+        \\  (import "m" "f" (func $if (type $ft)))
+        \\  (import "m" "g" (global $ig (mut i64)))
+        \\  (import "m" "t" (table $it 2 10 funcref))
+        \\  (import "m" "mem" (memory $im 1 5 shared))
+        \\  (table $t1 3 externref)
+        \\  (table $t2 i64 1 2 funcref)
+        \\  (table $t3 1 (ref func) (ref.func $fn))
+        \\  (memory $m1 i64 2 3)
+        \\  (memory $m2 1 (pagesize 1))
+        \\  (global $g1 (mut f32) (f32.const 1))
+        \\  (global $g2 (ref null $s) (ref.null $s))
+        \\  (func $fn)
+        \\  (elem (table $t1) (i32.const 0) externref (ref.null extern))
+        \\  (elem declare func $fn)
+        \\  (elem funcref (ref.func $fn) (ref.null func))
+        \\  (elem (table $it) (i32.const 1) func $fn $fn)
+        \\  (elem (table $t2) (i64.const 0) func $fn)
+        \\  (data (memory $m2) (i32.const 0) "ab")
+        \\  (data "passive")
+        \\  (export "fn" (func $fn))
+        \\  (export "m2" (memory $m2))
+        \\  (start $fn))
+    ;
+    const forms = try sexpr.parseAll(a, src);
+    const verdict = try roundTrip(a, forms[0].asList().?);
+    if (verdict) |why| {
+        std.debug.print("round trip: {s}\n", .{why});
+        return error.RoundTripMismatch;
+    }
+}
+
+// The comparison itself can fail: each fact, altered on the PARSER's side, is reported (so a fact the emitter
+// dropped would be). Guards against a check that compares nothing.
+test "the round-trip check reports a fact that did not come back" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const forms = try sexpr.parseAll(a,
+        \\(module (rec (type (sub (struct (field (mut i32))))) (type (func)))
+        \\  (memory 1 2) (global (mut i32) (i32.const 0)) (func) (elem declare func 0) (data "x"))
+    );
+    var facts: Facts = undefined;
+    const bytes = try assembleWithFacts(a, forms[0].asList().?, &facts);
+    var m = try Module.decode(a, bytes);
+    defer m.deinit();
+    try std.testing.expectEqual(@as(?[]const u8, null), try compareFacts(a, &facts, &m));
+    const Tamper = struct { name: []const u8, apply: *const fn (*Facts, std.mem.Allocator) anyerror!void };
+    const tampers = [_]Tamper{
+        .{ .name = "final", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                const v = try al.dupe(bool, x.finals);
+                v[0] = !v[0];
+                x.finals = v;
+            }
+        }.f },
+        .{ .name = "rec group", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                const v = try al.dupe(u32, x.type_group_size);
+                v[0] = 1;
+                x.type_group_size = v;
+            }
+        }.f },
+        .{ .name = "memory max", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                const v = try al.dupe(Module.Limits, x.mems);
+                v[0].max = null;
+                x.mems = v;
+            }
+        }.f },
+        .{ .name = "global mutability", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                const v = try al.dupe(GlobalDef, x.globals);
+                v[0].mutable = false;
+                x.globals = v;
+            }
+        }.f },
+        .{ .name = "segment mode", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                const v = try al.dupe(ElemDef, x.elems);
+                v[0].mode = .passive;
+                x.elems = v;
+            }
+        }.f },
+        .{ .name = "data bytes", .apply = struct {
+            fn f(x: *Facts, al: std.mem.Allocator) !void {
+                const v = try al.dupe(DataSeg, x.datas);
+                v[0].bytes = "y";
+                x.datas = v;
+            }
+        }.f },
+    };
+    for (tampers) |t| {
+        var g = facts;
+        try t.apply(&g, a);
+        if (try compareFacts(a, &g, &m) == null) {
+            std.debug.print("a changed {s} was NOT reported\n", .{t.name});
+            return error.TamperNotReported;
+        }
+    }
 }

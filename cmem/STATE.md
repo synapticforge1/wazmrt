@@ -1,12 +1,13 @@
 # STATE: wazmrt
 
-Updated: 2026-12-02, at the owner's "update the project memory files" (after "commit")
+Updated: 2026-12-04, at the owner's "commit" (the assembler's round-trip check)
 
 ## Version
 - Released: 5.0.1 on 2026-11-12 (the first release made by CI)
 - Unreleased on `main`: C58, H47 1–2, C50 item 3, the `atomic.fence` refusal, the H37 review fixes, contract v46
   (pushed, `786ff17`); review rounds 7–8, constant expressions decoded while parsing, the CLI output rules, contract
-  v47 (COMMITTED, NOT PUSHED: `42b0820` surface re-baseline, `71dda5e` the rest)
+  v47 (pushed, `1b3436a`; CI GREEN on it: `checks` success, the lib's size graded there for the first time); the
+  assembler's round-trip check (roadmap B-a, owner 2026-12-04: "yes") — committed, not pushed
 - The next release is at least MINOR (surface gate: `stdio` added); README has its "next (unreleased)" rows
 - Working branch: `main` · Zig 0.17.1
 
@@ -18,7 +19,10 @@ Updated: 2026-12-02, at the owner's "update the project memory files" (after "co
 - C50 item 3 DONE: stages A–C committed (words 95% / offsets 89% vs wasm-tools; verdicts 0 apart).
 - H38 migration: steps 1–3 done (this file, the router `INDEX.md`, root `CLAUDE.md`); 4–7 open.
 - The project drive is on the test machines for the platform checks (`../workspace/cmem/machine-setup.md`).
-- CI GREEN on `935f03b`; not yet read on `786ff17` (pushed) — `42b0820` / `71dda5e` are not pushed.
+- CI GREEN on `1b3436a` (read 2026-12-04 from the check-runs API). The round-trip commit is not pushed.
+- The assembler's ROUND-TRIP check is built (roadmap B-a; it was wrongly recorded "blocked: no disassembler"):
+  `wat.roundTrip`, `zig build roundtrip -Dtestsuite=<dir>`, run by `conformance` (so by CI) — 2,686 text modules
+  of the spec corpus, 0 mismatched; mutants r20 9/9.
 
 ## Review
 - Run for: everything since 5.0.1, `v5.0.1..a0dec9b` — H37's standard (owner, 2026-12-01: "review")
@@ -35,7 +39,7 @@ Updated: 2026-12-02, at the owner's "update the project memory files" (after "co
 
 ## Next
 1. Re-review round 9 of round 8's fixes and the CLI output rules, a new agent per class (`review-issues.md`).
-2. "push", then read CI's check-runs (the static lib's size is graded there only now).
+2. "push", then read CI's check-runs (the first CI run of the round-trip check, and the lib's +6 ceiling).
 3. The H37 review: the full suite on the other platforms of the tier-3 matrix (test machines); then it is complete.
 4. H37 (a), (f): `review-process.md` slots and `platforms.md`; Owner commands with the seven review words.
 5. H37 (d), (e) — the release script runs the review set; the test steps leave CI — then the release.

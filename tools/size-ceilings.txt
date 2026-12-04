@@ -1359,6 +1359,12 @@
 # **exe +1,536, lib +0, dll +0**, measured in this directory with `zig build size -Doptimize=small`. What
 # bought the bytes: the stderr writer in `main`, the verdict and its five messages. Only `main.zig` changed.
 
+# 2026-12-04 — **the assembler's round-trip check** (roadmap B-a; owner: "yes"): `wat.assembleWithFacts`
+# fills a facts record when asked (`assembleModule` passes none). **exe +0, lib +6, dll +0**, measured in this
+# directory with `zig build size -Doptimize=small` (lib 1,128,652 → 1,128,658): the null check on the facts
+# pointer. The comparison itself (`roundTrip`) is reached only by tests and `tools/roundtrip.zig`. The lib keeps
+# measured − 22 (graded in CI).
+
 wazmrt.exe  1078272
-wazmrt.lib  1128630  ci
+wazmrt.lib  1128636  ci
 wazmrt.dll  969216

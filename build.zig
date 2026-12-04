@@ -722,5 +722,23 @@ pub fn build(b: *std.Build) void {
         run_conf.has_side_effects = true; // reads the released results by path: never a cached verdict
         const conf_step = b.step("conformance", "Run the spec testsuite (.wast) — needs -Dtestsuite=<dir>; add -Dbaseline=<file> to gate on regressions");
         conf_step.dependOn(&run_conf.step);
+
+        // ---- The assembler's round-trip check (`zig build roundtrip -Dtestsuite=<dir>`; roadmap B-a) ----
+        // Every text module in the scripts: assemble while recording what the parser saw, decode, compare.
+        // A fact the decoded module lacks is one the emitter dropped (`tools/roundtrip.zig`).
+        const rt = b.addExecutable(.{ .name = "roundtrip", .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/roundtrip.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "wazmrt", .module = mod }},
+        }) });
+        const run_rt = b.addRunArtifact(rt);
+        run_rt.addArg(testsuite orelse "");
+        run_rt.has_side_effects = true; // reads the corpus by path: never a cached verdict
+        const rt_step = b.step("roundtrip", "Assembler round-trip check over a .wast corpus — needs -Dtestsuite=<dir>");
+        rt_step.dependOn(&run_rt.step);
+        // 🔒 Part of `conformance`, so every run of the spec corpus — CI's included (`gate.ts conformance`) —
+        // also checks that the assembler emitted every fact it parsed. It costs under a second.
+        conf_step.dependOn(&run_rt.step);
     }
 }

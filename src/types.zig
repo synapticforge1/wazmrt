@@ -177,6 +177,14 @@ pub const ValType = enum(u32) {
         return @intFromEnum(self) & (concrete_bit | nullable_bit | exact_bit | kind_mask);
     }
 
+    /// Equal as the BINARY spells them: a concrete reference by its index, nullability and exactness, not
+    /// by the target's composite kind — the kind bits are not encoded; a decoder derives them from the type
+    /// section, and a text parser may hold a provisional kind for a forward reference. (The assembler's
+    /// round-trip check, `wat.roundTrip`.)
+    pub fn eqlAsEncoded(self: ValType, other: ValType) bool {
+        return (@intFromEnum(self) & ~kind_mask) == (@intFromEnum(other) & ~kind_mask);
+    }
+
     /// True only for the defined value types (rejects garbage `@enumFromInt`).
     pub fn isValid(self: ValType) bool {
         if (self.isConcrete()) return true;

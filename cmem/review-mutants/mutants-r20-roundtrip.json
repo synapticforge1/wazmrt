@@ -1,0 +1,56 @@
+[
+  [
+    "rt-final-dropped",
+    "src/wat.zig",
+    "                try s.append(a, if (is_final) 0x4f else 0x50);",
+    "                try s.append(a, 0x4f);"
+  ],
+  [
+    "rt-rec-flattened",
+    "src/wat.zig",
+    "                    if (group_left > 1) {\n                        try s.append(a, 0x4e);",
+    "                    if (false) {\n                        try s.append(a, 0x4e);"
+  ],
+  [
+    "rt-global-mutability-dropped",
+    "src/wat.zig",
+    "        try emitValType(a, &s, g.valtype);\n        try s.append(a, if (g.mutable) 0x01 else 0x00);\n        try emitConstExpr",
+    "        try emitValType(a, &s, g.valtype);\n        try s.append(a, 0x00);\n        try emitConstExpr"
+  ],
+  [
+    "rt-data-memory-dropped",
+    "src/wat.zig",
+    "            try s.append(a, 0x02);\n            try uleb(a, &s, seg.mem_index);",
+    "            try s.append(a, 0x00);"
+  ],
+  [
+    "rt-shared-dropped",
+    "src/wat.zig",
+    "        (if (shared) @as(u8, 0x02) else 0) |",
+    "        (if (shared and false) @as(u8, 0x02) else 0) |"
+  ],
+  [
+    "rt-declarative-as-passive",
+    "src/wat.zig",
+    "            .declarative => flag |= 0b011,",
+    "            .declarative => flag |= 0b001,"
+  ],
+  [
+    "rt-element-table-dropped",
+    "src/wat.zig",
+    "        const explicit_table = e.mode == .active and (e.table_index != 0 or typed);",
+    "        const explicit_table = e.mode == .active and typed;"
+  ],
+  [
+    "rt-table-initializer-dropped",
+    "src/wat.zig",
+    "        if (t.init != null) try s.appendSlice(a, &.{ 0x40, 0x00 }); // form + reserved byte",
+    "        if (t.init != null and false) try s.appendSlice(a, &.{ 0x40, 0x00 }); // form + reserved byte"
+  ],
+  [
+    "rt-comparison-skips-types",
+    "src/wat.zig",
+    "        const final = if (i < f.finals.len) f.finals[i] else true;\n        if (m.type_finals[i] != final)",
+    "        const final = if (i < f.finals.len) f.finals[i] else true;\n        if (false and m.type_finals[i] != final)"
+  ]
+]

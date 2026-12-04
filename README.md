@@ -154,6 +154,8 @@ zig build definitions              # regenerate src/definitions.zig from binarya
 zig build test-safe                # the same suite under ReleaseSafe (optimized, safety checks kept)
 zig build wasi-gate                # compile Zig+C wasm32-wasi programs, run them, assert output
                                    #   add -Drust-gate=true to also cross-check a rustc build
+zig build roundtrip -Dtestsuite=<dir>   # assemble every text module, decode it, compare with what the
+                                   #   parser recorded (also run by `conformance`)
 zig build conformance -Dtestsuite=<dir> -Dbaseline=tools/conformance-baseline.txt
                                    # run the spec testsuite; gates on REGRESSIONS vs an
                                    # explained baseline — now ZERO FAILURES AND ZERO SKIPS,

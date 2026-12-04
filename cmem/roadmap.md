@@ -833,6 +833,19 @@ applies (it has an external oracle rather than our own parser as its own judge) 
 that it is not self-contained. ⬜ **A self-contained round-trip test remains open** and is the natural
 home for anything the sibling and wazmrt would get wrong the same way.
 
+✅ **DONE 2026-12-04 (owner: "yes").** ⚠️ **"Needs a disassembler" above was WRONG, and kept the item marked
+blocked for 2½ months:** the test as scoped compares the PARSER's record with the DECODER's model, two
+in-memory models; only a text → binary → text round trip needs a disassembler. Built: `wat.Facts` /
+`assembleWithFacts` / `roundTrip` (types: kind, signature, fields, finality, supertype, rec-group extent;
+imports with inline types; defined tables, memories, globals; element segments' mode, table, reftype and
+length; data segments' mode, memory and bytes; exports; start). `tools/roundtrip.zig` runs it over a corpus
+(`zig build roundtrip -Dtestsuite=<dir>`) and `conformance` depends on it, so CI runs it: **2,686 text modules
+in 288 scripts, 0 mismatched.** Two first-run differences were the comparison's, not the emitter's: a
+function-index segment is `(ref func)` in the binary (the parser records `funcref`), and a concrete
+reference's composite-kind bits are not encoded (the parser may hold a provisional kind) —
+`ValType.eqlAsEncoded` compares what the binary can carry. Unit tests in `wat.zig`; mutants
+`review-mutants/mutants-r20-roundtrip.json` (9, each caught by the round-trip tests ALONE).
+
 #### ~~B-a~~ — the item as scoped, retained for the record
 
 **A named sub-task because in `wasmrt` this exact mechanism produced FOUR defects and every one was found

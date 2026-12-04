@@ -535,7 +535,9 @@ them up in [`history-map-2026-10-23.md`](history-map-2026-10-23.md).
   two (the trap checker accepts the set; `known-issues.md`).
 - **The static library embeds the Zig cache path**: fix before any binary is published
   (`known-issues.md`).
-- **A self-contained round-trip test** for the emitter — blocked: wazmrt has no disassembler.
+- ✅ **A self-contained round-trip test** for the emitter — DONE 2026-12-04 (`roadmap.md` § B-a). It was
+  recorded "blocked: wazmrt has no disassembler", which was wrong: the test compares the parser's record
+  with the decoded module, and needs none.
 - Low-value duplicates of trivial code (`readF32Bits` ≡ `readU32Le` and similar) — left standing on
   purpose ([`roadmap.md`](roadmap.md)).
 
