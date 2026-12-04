@@ -1,13 +1,14 @@
 # STATE: wazmrt
 
-Updated: 2026-12-04, at the owner's "update the project memory files" (after "commit and push", "check CI")
+Updated: 2026-12-04, at the owner's "update the project memory files" (after H10's answer, "push", "check CI")
 
 ## Version
 - Released: 5.0.1 on 2026-11-12 (the first release made by CI)
 - Unreleased on `main`: C58, H47 1–2, C50 item 3, the `atomic.fence` refusal, the H37 review fixes, contract v46
   (pushed, `786ff17`); review rounds 7–8, constant expressions decoded while parsing, the CLI output rules, contract
   v47 (pushed, `1b3436a`; CI GREEN on it: `checks` success, the lib's size graded there for the first time); the
-  assembler's round-trip check (roadmap B-a, owner 2026-12-04: "yes") — pushed (`d9b2c7e`, `1578e01`)
+  assembler's round-trip check (roadmap B-a, owner 2026-12-04: "yes") — pushed (`d9b2c7e`, `1578e01`); the
+  definitions copy regenerated from binaryang 4.2.0, label only (letter H10; `35c5a56`) — pushed (`1328930`)
 - The next release is at least MINOR (surface gate: `stdio` added); README has its "next (unreleased)" rows
 - Working branch: `main` · Zig 0.17.1
 
@@ -19,7 +20,8 @@ Updated: 2026-12-04, at the owner's "update the project memory files" (after "co
 - C50 item 3 DONE: stages A–C committed (words 95% / offsets 89% vs wasm-tools; verdicts 0 apart).
 - H38 migration: steps 1–3 done (this file, the router `INDEX.md`, root `CLAUDE.md`); 4–7 open.
 - The project drive is on the test machines for the platform checks (`../workspace/cmem/machine-setup.md`).
-- CI GREEN on `1578e01` (run `47362045146`, 2026-12-04, read from the Actions API; every `checks` step success):
+- CI GREEN on `1328930` (run `47368366128`, 2026-12-04, every `checks` step success) and before it on `1578e01`
+  (run `47362045146`, every `checks` step success):
   its conformance step ran the round-trip sweep for the first time, and the size gate passed the lib's +6 ceiling.
   The job log needs a sign-in, so the sweep's line and the lib's measured size were not read, only the verdicts.
 - The assembler's ROUND-TRIP check is built (roadmap B-a; it was wrongly recorded "blocked: no disassembler"):
@@ -37,7 +39,7 @@ Updated: 2026-12-04, at the owner's "update the project memory files" (after "co
 - Open issues: none held. Known differences left: body-validation words (`UndefinedFunc` etc.); 19
   validation-class constant-expression shapes worded at validation, with no offset (verdicts agree)
 - Platforms passed: Windows x64, full suite 2026-12-04 on `d9b2c7e`'s tree (`test` 932/932, conformance 64,092 /
-  0 regressed, round trip 2,686 / 0 mismatched, release tools 238/0, `size` green locally) and CI on `1578e01`;
+  0 regressed, round trip 2,686 / 0 mismatched, release tools 238/0, `size` green locally) and CI on `1328930`;
   the rest of the matrix next
 
 ## Next
