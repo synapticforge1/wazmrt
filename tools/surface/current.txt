@@ -421,6 +421,7 @@ run env.wat --env A=1 --env A=2 exits 11
 run env.wat --env A=1 --env B=2 exits 12
 run env.wat --env A=1 exits 11
 run env.wat exits 10
+run exit256.wat exits 0
 run export.wat add 2 3 exits 0
 run gc.wat --max-gc-bytes 4K exits 0
 run mem.wat --max-memory 4M exits 0
@@ -436,6 +437,7 @@ run ok.wat exits 0
 run pin ok.wat exits 0
 run run export.wat add 2 3 exits 0
 run script.wast exits 0
+run start.wat exits 13
 run table.wat --max-table-elems 1000 exits 0
 run wasi ok.wat exits 0
 run wast script.wast exits 0
