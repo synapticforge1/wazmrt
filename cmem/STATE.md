@@ -13,14 +13,20 @@ Updated: 2026-12-04, at the owner's "commit" (re-review round 10 and its fixes)
 - Working branch: `main` · Zig 0.17.1
 
 ## Now
-- Contract v42–v47 written by wazmrt (the pen); ⏳ PENDING MIRROR in wasmrt's copy. v46: §3.7b, agreed by wasmrt
-  (letter C62). v47 (§2.3): output that cannot be written fails the run (exit 1), and stdout carries results while
-  stderr carries diagnostics; wasmrt complies with the stderr half by its source, and likely breaks the other
-  (not measured: no wasmrt build here). The owner directs wasmrt's edit.
+- 🔒 THE PEN PASSES TO wasmrt (owner, 2026-12-04, letter C64: wasmrt is ahead and drives the contract). v47 is
+  wazmrt's LAST version; wasmrt mirrors it, then writes v48 (header "wasmrt LEADS", the cadence table swapped).
+  wazmrt mirrors v48 and every later version; it never originates one. Findings go to wasmrt as letters. wazmrt
+  answered C64 (agreed; v47 final; no edit in progress; four round-9/10 findings for wasmrt to measure) and C63 (a
+  descriptor slot is charged nothing, as wasmrt does). Both answers are in the workspace, uncommitted.
+  Until v48: wasmrt mirrors v46 byte-identical (C64); v47 (§2.3) is ⏳ PENDING MIRROR there.
 - C50 item 3 DONE: stages A–C committed (words 95% / offsets 89% vs wasm-tools; verdicts 0 apart).
 - H38 migration: steps 1–3 done (this file, the router `INDEX.md`, root `CLAUDE.md`); 4–7 open.
 - The project drive is on the test machines for the platform checks (`../workspace/cmem/machine-setup.md`).
-- CI GREEN on `1328930` (run `47368366128`, 2026-12-04, every `checks` step success) and before it on `1578e01`
+- CI GREEN on `b445202` (run `47413767629`, 2026-12-04: `checks` success, so the lib's LOWERED ceiling passed).
+  ⚠️ CI FAILED on `5f00ed7` (run `47371087043`): `tools/release/spawn.test.ts:366` — a time-limited child's
+  program could not be confirmed ended ("cmd.exe was ended, but the program it started may still be running").
+  Intermittent: green before and after, 5/5 locally. Open: judge the kill by re-querying, not by taskkill's status.
+- Before: CI GREEN on `1328930` (run `47368366128`, 2026-12-04, every `checks` step success) and before it on `1578e01`
   (run `47362045146`, every `checks` step success):
   its conformance step ran the round-trip sweep for the first time, and the size gate passed the lib's +6 ceiling.
   The job log needs a sign-in, so the sweep's line and the lib's measured size were not read, only the verdicts.
@@ -62,7 +68,6 @@ Updated: 2026-12-04, at the owner's "commit" (re-review round 10 and its fixes)
 7. The workspace's C62 letter and its index line need a workspace commit (the workspace's own word).
 
 ## Waiting on owner
-- wasmrt's mirror of contract v46–v47 (the owner directs it).
 - The next release's level and word.
 - C55's gap: no gate runs C against the shipped `wazmrt.lib` / DLL (whether to add one).
 - H47 step 3 (a GC collector) to schedule. `ZIG_LOCAL_CACHE_DIR` is user-wide (shared by every Zig build).
