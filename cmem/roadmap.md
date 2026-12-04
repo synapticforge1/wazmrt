@@ -9,6 +9,9 @@ names its commits and the file that now holds the substance; the full text as it
 
 | date | what landed | commits | substance now in |
 | --- | --- | --- | --- |
+| 2026-12-04 | **The assembler's round-trip check** (B-a; owner: "yes"): parser facts vs the decoded module, 2,686 corpus modules, 0 mismatched; run by `conformance` | `d9b2c7e` | `roadmap.md` § B-a, `testing.md` |
+| 2026-12-02 | **Re-review rounds 7–8 and their fixes** (unreleased): constant expressions decoded while parsing, the Git Bash stdio fix, `--features` on instruction types, the C ABI's WASI flush and stdin, the CLI output rules (contract v47), the lib's size graded in CI only | `42b0820` `71dda5e` `1b3436a` | `known-issues.md` § FIXED 2026-12-02, `design-decisions.md`, `interop-cli-errors.md` |
+| 2026-12-02 | **Contract v46 and the v46 re-review's items** (unreleased) | `786ff17` | `interop*.md` v46, `known-issues.md` |
 | 2026-12-01 | **C50 item 3, stages A–B**: refusals at wasmtime's offset, in its words | `040117b` `d8df582` | `open-work.md` § C50 |
 | 2026-12-01 | **C58, H47 1–2, C50 1–2, the fence** (unreleased) | `addfd2f` `bf0b28e` `bdd22c4` `c7fdd2e` | `interop*.md` v42–v45, `security-model.md` |
 | 2026-12-01 | **Letters H44, H46, C55; C51 mirrored** | `4be6fc5` | `working-rules.md`, `testing.md` |
