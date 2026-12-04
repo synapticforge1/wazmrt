@@ -1,13 +1,13 @@
 # STATE: wazmrt
 
-Updated: 2026-12-04, at the owner's "commit" (the assembler's round-trip check)
+Updated: 2026-12-04, at the owner's "update the project memory files" (after "commit and push", "check CI")
 
 ## Version
 - Released: 5.0.1 on 2026-11-12 (the first release made by CI)
 - Unreleased on `main`: C58, H47 1–2, C50 item 3, the `atomic.fence` refusal, the H37 review fixes, contract v46
   (pushed, `786ff17`); review rounds 7–8, constant expressions decoded while parsing, the CLI output rules, contract
   v47 (pushed, `1b3436a`; CI GREEN on it: `checks` success, the lib's size graded there for the first time); the
-  assembler's round-trip check (roadmap B-a, owner 2026-12-04: "yes") — committed, not pushed
+  assembler's round-trip check (roadmap B-a, owner 2026-12-04: "yes") — pushed (`d9b2c7e`, `1578e01`)
 - The next release is at least MINOR (surface gate: `stdio` added); README has its "next (unreleased)" rows
 - Working branch: `main` · Zig 0.17.1
 
@@ -19,7 +19,9 @@ Updated: 2026-12-04, at the owner's "commit" (the assembler's round-trip check)
 - C50 item 3 DONE: stages A–C committed (words 95% / offsets 89% vs wasm-tools; verdicts 0 apart).
 - H38 migration: steps 1–3 done (this file, the router `INDEX.md`, root `CLAUDE.md`); 4–7 open.
 - The project drive is on the test machines for the platform checks (`../workspace/cmem/machine-setup.md`).
-- CI GREEN on `1b3436a` (read 2026-12-04 from the check-runs API). The round-trip commit is not pushed.
+- CI GREEN on `1578e01` (run `47362045146`, 2026-12-04, read from the Actions API; every `checks` step success):
+  its conformance step ran the round-trip sweep for the first time, and the size gate passed the lib's +6 ceiling.
+  The job log needs a sign-in, so the sweep's line and the lib's measured size were not read, only the verdicts.
 - The assembler's ROUND-TRIP check is built (roadmap B-a; it was wrongly recorded "blocked: no disassembler"):
   `wat.roundTrip`, `zig build roundtrip -Dtestsuite=<dir>`, run by `conformance` (so by CI) — 2,686 text modules
   of the spec corpus, 0 mismatched; mutants r20 9/9.
@@ -34,17 +36,17 @@ Updated: 2026-12-04, at the owner's "commit" (the assembler's round-trip check)
   tag / release commands against a stand-in API; five bad entries refused before any tag) — passed
 - Open issues: none held. Known differences left: body-validation words (`UndefinedFunc` etc.); 19
   validation-class constant-expression shapes worded at validation, with no offset (verdicts agree)
-- Platforms passed: Windows x64, full suite 2026-12-02 on `71dda5e`'s tree (`test` 928/928, conformance 64,092 /
-  0 regressed, release tools 238/0, `size` green locally); the rest of the matrix next
+- Platforms passed: Windows x64, full suite 2026-12-04 on `d9b2c7e`'s tree (`test` 932/932, conformance 64,092 /
+  0 regressed, round trip 2,686 / 0 mismatched, release tools 238/0, `size` green locally) and CI on `1578e01`;
+  the rest of the matrix next
 
 ## Next
 1. Re-review round 9 of round 8's fixes and the CLI output rules, a new agent per class (`review-issues.md`).
-2. "push", then read CI's check-runs (the first CI run of the round-trip check, and the lib's +6 ceiling).
-3. The H37 review: the full suite on the other platforms of the tier-3 matrix (test machines); then it is complete.
-4. H37 (a), (f): `review-process.md` slots and `platforms.md`; Owner commands with the seven review words.
-5. H37 (d), (e) — the release script runs the review set; the test steps leave CI — then the release.
-6. H38 steps 4–7 (move old change-log entries down; wasmrt mirrors it).
-7. The workspace's C62 letter and its index line need a workspace commit (the workspace's own word).
+2. The H37 review: the full suite on the other platforms of the tier-3 matrix (test machines); then it is complete.
+3. H37 (a), (f): `review-process.md` slots and `platforms.md`; Owner commands with the seven review words.
+4. H37 (d), (e) — the release script runs the review set; the test steps leave CI — then the release.
+5. H38 steps 4–7 (move old change-log entries down; wasmrt mirrors it).
+6. The workspace's C62 letter and its index line need a workspace commit (the workspace's own word).
 
 ## Waiting on owner
 - wasmrt's mirror of contract v46–v47 (the owner directs it).
