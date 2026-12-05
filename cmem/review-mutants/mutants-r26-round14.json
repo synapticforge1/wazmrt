@@ -8,26 +8,26 @@
   [
     "device-nul-not-discarded",
     "src/main.zig",
-    "    if (std.ascii.eqlIgnoreCase(stem, \"NUL\")) return .discard;",
-    "    if (std.ascii.eqlIgnoreCase(stem, \"NUL\")) return .none;"
+    "    if (std.ascii.eqlIgnoreCase(name, \"NUL\")) return .discard;",
+    "    if (std.ascii.eqlIgnoreCase(name, \"NUL\")) return .none;"
   ],
   [
-    "device-stem-keeps-extension",
+    "device-trailing-dots-kept",
     "src/main.zig",
-    "    const stem = std.mem.trimEnd(u8, base[0 .. std.mem.indexOfScalar(u8, base, '.') orelse base.len], \" \");",
-    "    const stem = std.mem.trimEnd(u8, base, \" \");"
+    "    name = std.mem.trimEnd(u8, name, \". \");",
+    "    name = std.mem.trimEnd(u8, name, \" \");"
   ],
   [
     "device-com0-refused",
     "src/main.zig",
-    "    if (stem.len == 4 and stem[3] >= '1' and stem[3] <= '9' and",
-    "    if (stem.len == 4 and stem[3] >= '0' and stem[3] <= '9' and"
+    "    if (digit.len == 1 and digit[0] >= '1' and digit[0] <= '9') return .refuse;",
+    "    if (digit.len == 1 and digit[0] >= '0' and digit[0] <= '9') return .refuse;"
   ],
   [
     "pin-db-device-written",
     "src/main.zig",
-    "        if (deviceOut(p) == .none) appendPinLines(arena, io, p, entries.items) catch |e| {",
-    "        if (deviceOut(p) != .refuse) appendPinLines(arena, io, p, entries.items) catch |e| {"
+    "    if (db_path) |p| if (deviceOut(p) == .none) {\n        appendPinLines(",
+    "    if (db_path) |p| if (deviceOut(p) != .refuse) {\n        appendPinLines("
   ],
   [
     "pin-db-device-not-refused",

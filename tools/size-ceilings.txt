@@ -1384,7 +1384,10 @@
 # Then **re-review round 14** (owner: "review"): an output path naming a Windows device — `NUL` discards, `CON` /
 # `PRN` / `AUX` / `COMn` / `LPTn` are refused (R14-2: each created a real file of that name); `--db -x` is refused
 # (R14-1). **exe +512** (1,081,344 → 1,081,856), RAISED; lib and dll unchanged (the CLI is not in them).
+# Then **re-review round 15**: the device rule as MEASURED against wasmtime (R15-1: round 14's "any extension" rule
+# silently lost `nul.db` and a `keygen --out nul` key) — a trailing `:`, `CONIN$` / `CONOUT$`, superscript ports, a
+# trailing separator. **exe +512** (1,081,856 → 1,082,368), RAISED; lib and dll unchanged.
 
-wazmrt.exe  1081856
+wazmrt.exe  1082368
 wazmrt.lib  1129044  ci
 wazmrt.dll  969216

@@ -13,6 +13,23 @@ Line numbers are hints (they drift) — the function/construct name is the durab
 
 ---
 
+## 🔧 FIXED 2026-12-04 — re-review round 15 of the H37 review (a round-14 regression)
+
+Licensing and privacy empty; basic, hardening and security found the same bug in round 14's device-name fix, each
+measuring wasmtime 51 on Windows 11. Tests and mutants: `review-mutants/mutants-r27-round15.json` 6/6, r26
+re-pointed 6/6, r22–r25 20/20. Full record: `review-issues.md` § round 15.
+
+- **Round 14's rule lost output silently** (R15-1): it took ANY extension as the device, so `wat -o nul.wasm`,
+  `pin --db nul.db` and `sign … nul.wasm` reported success and wrote nothing — and `keygen --out nul` (`nul.key`)
+  said "wrote private key" and lost it; `con.txt` / `COM1.txt` were refused. Round 14 had guessed the Win32 rule.
+  Now as MEASURED: only a bare name is a device (trailing dots, spaces and one `:` dropped). `NUL` discards;
+  `CON`, `PRN`, `AUX`, `CONIN$`, `CONOUT$`, `COM1`–`9`, `LPT1`–`9`, `COM¹²³`, `LPT¹²³` are refused. Same exit code
+  and files as wasmtime on 16 paths, except `CON` / `CONOUT$` (wasmtime writes to the console; wazmrt refuses).
+- **`pin --db NUL` said "pinned N module(s) to NUL"** (R15-2): now silent, as wasmtime is.
+- Left: Windows 10 reads `NUL.txt` as the device too (not measured here).
+
+---
+
 ## 🔧 FIXED 2026-12-04 — re-review round 14 of the H37 review
 
 Licensing, privacy and basic empty; round 13's refusals held. Two findings, both checked against wasmtime 51. Each
@@ -21,7 +38,8 @@ has tests and mutants (`review-mutants/mutants-r26-round14.json`, 6 caught; r22�
 
 - **`pin --db -h` / `--db -x` wrote a DB of that name** (R14-1): rounds 12–13 left it on a guess; measured,
   wasmtime refuses any option value starting with `-` except a lone `-`. Now refused.
-- **On Windows, an output path naming a device made a real file of that name** (R14-2; older than the review):
+- **On Windows, an output path naming a device made a real file of that name** (R14-2; older than the review;
+  ⚠️ the extension rule below was WRONG — corrected in round 15):
   `pin --db NUL`, `wat -o`, `keygen --out`, `sign`'s output — a file most Windows tools cannot open or delete.
   wasmtime's `--output NUL` discards. Now `NUL` (any case, any extension) discards; `CON`, `PRN`, `AUX`, `COM1`–`9`,
   `LPT1`–`9` are refused (`deviceOut` in `main.zig`).

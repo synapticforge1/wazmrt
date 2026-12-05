@@ -1,0 +1,38 @@
+[
+  [
+    "device-extension-is-device",
+    "src/main.zig",
+    "    name = std.mem.trimEnd(u8, name, \". \");",
+    "    name = std.mem.trimEnd(u8, name[0 .. std.mem.indexOfScalar(u8, name, '.') orelse name.len], \". \");"
+  ],
+  [
+    "device-trailing-separator-discarded",
+    "src/main.zig",
+    "    if (path.len == 0 or path[path.len - 1] == '/' or path[path.len - 1] == '\\\\') return .none;",
+    "    if (path.len == 0) return .none;"
+  ],
+  [
+    "device-trailing-colon-kept",
+    "src/main.zig",
+    "    if (name.len > 0 and name[name.len - 1] == ':') name = name[0 .. name.len - 1];",
+    "    if (false and name.len > 0 and name[name.len - 1] == ':') name = name[0 .. name.len - 1];"
+  ],
+  [
+    "device-superscript-port-missed",
+    "src/main.zig",
+    "    if (digit.len == 2 and digit[0] == 0xC2 and",
+    "    if (false and digit.len == 2 and digit[0] == 0xC2 and"
+  ],
+  [
+    "device-console-names-missed",
+    "src/main.zig",
+    "\"CON\", \"PRN\", \"AUX\", \"CONIN$\", \"CONOUT$\" }",
+    "\"CON\", \"PRN\", \"AUX\" }"
+  ],
+  [
+    "pin-discard-says-pinned",
+    "src/main.zig",
+    "    if (db_path) |p| if (deviceOut(p) == .none) {\n        appendPinLines(arena, io, p, entries.items) catch |e| {",
+    "    if (db_path) |p| if (deviceOut(p) != .refuse) {\n        if (deviceOut(p) == .none) appendPinLines(arena, io, p, entries.items) catch |e| {"
+  ]
+]

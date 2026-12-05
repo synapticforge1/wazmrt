@@ -1074,13 +1074,14 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
     }
 
     for (entries.items) |e| try out.print("{s}  {s}\n", .{ &e.hex, e.label });
-    if (db_path) |p| {
-        if (deviceOut(p) == .none) appendPinLines(arena, io, p, entries.items) catch |e| {
+    // `--db NUL` pins nothing, so it says nothing (round 15: it printed "pinned N module(s) to NUL").
+    if (db_path) |p| if (deviceOut(p) == .none) {
+        appendPinLines(arena, io, p, entries.items) catch |e| {
             try diagOut(out).print("error: cannot append to pin DB '{s}': {s}\n", .{ p, @errorName(e) });
             return exit_failure;
         };
         try out.print("pinned {d} module(s) to {s}\n", .{ entries.items.len, p });
-    }
+    };
     if (skipped > 0) {
         try diagOut(out).print("error: pin: {d} file(s) skipped (not pinned)\n", .{skipped});
         return exit_failure;
@@ -1133,15 +1134,18 @@ fn collectDirPins(arena: std.mem.Allocator, io: Io, out: *Io.Writer, dir_path: [
     return skipped;
 }
 
-/// Append `<hex>  <label>` lines to a pin DB, rewriting the whole (small) file.
-/// If the parent directory is missing the write fails — that is the installer's
-/// job to create, and a clear error beats silently succeeding.
 /// An output path naming a Windows device (review round 14, hardening F2). Win32 programs such as wasmtime open
 /// the DEVICE: `--output NUL` discards. Zig's file layer opens the path under `\??\` and CREATES a real file
-/// named `NUL`, which most Windows tools then cannot open or delete. `.discard`: the last component is `NUL`
-/// (any case, any extension, as Win32 reads it) — skip the write, succeed, as wasmtime does. `.refuse`: another
-/// device (`CON`, `PRN`, `AUX`, `COM1`–`COM9`, `LPT1`–`LPT9`) — wazmrt cannot open devices, so it refuses
+/// named `NUL`, which most Windows tools then cannot open or delete. `.discard`: the path is `NUL` — skip the
+/// write, succeed, as wasmtime does. `.refuse`: another device — wazmrt cannot open devices, so it refuses
 /// rather than make the file. Elsewhere these are ordinary names.
+///
+/// Which names are devices was MEASURED against wasmtime 51 on Windows 11 (review round 15; round 14 guessed
+/// "any extension" and so silently discarded `nul.db`, and `keygen --out nul`'s `nul.key` — a lost private key):
+/// only the BARE last component, after Win32 drops its trailing dots and spaces and one trailing `:` — `NUL`,
+/// `nul.`, `NUL `, `NUL:`, `d\NUL`. `nul.db`, `nul .db`, `COM1.txt`, `NUL:x` (a stream) are ordinary files. A
+/// path ending in a separator (`NUL\`) names a directory, not the device: wasmtime fails it, and so does the
+/// write here. `CON` / `CONOUT$` (wasmtime writes to the console) are refused too: wazmrt cannot open them.
 const DeviceOut = enum { none, discard, refuse };
 
 fn deviceOut(path: []const u8) DeviceOut {
@@ -1150,12 +1154,17 @@ fn deviceOut(path: []const u8) DeviceOut {
 }
 
 fn deviceOutWindows(path: []const u8) DeviceOut {
-    const base = std.fs.path.basenameWindows(path);
-    const stem = std.mem.trimEnd(u8, base[0 .. std.mem.indexOfScalar(u8, base, '.') orelse base.len], " ");
-    if (std.ascii.eqlIgnoreCase(stem, "NUL")) return .discard;
-    for ([_][]const u8{ "CON", "PRN", "AUX" }) |n| if (std.ascii.eqlIgnoreCase(stem, n)) return .refuse;
-    if (stem.len == 4 and stem[3] >= '1' and stem[3] <= '9' and
-        (std.ascii.eqlIgnoreCase(stem[0..3], "COM") or std.ascii.eqlIgnoreCase(stem[0..3], "LPT"))) return .refuse;
+    if (path.len == 0 or path[path.len - 1] == '/' or path[path.len - 1] == '\\') return .none;
+    var name = std.fs.path.basenameWindows(path);
+    if (name.len > 0 and name[name.len - 1] == ':') name = name[0 .. name.len - 1];
+    name = std.mem.trimEnd(u8, name, ". ");
+    if (std.ascii.eqlIgnoreCase(name, "NUL")) return .discard;
+    for ([_][]const u8{ "CON", "PRN", "AUX", "CONIN$", "CONOUT$" }) |n| if (std.ascii.eqlIgnoreCase(name, n)) return .refuse;
+    if (name.len < 4 or !(std.ascii.eqlIgnoreCase(name[0..3], "COM") or std.ascii.eqlIgnoreCase(name[0..3], "LPT"))) return .none;
+    const digit = name[3..];
+    // `COM1`–`COM9`, and the superscript ¹ ² ³ (UTF-8 C2 B9 / C2 B2 / C2 B3) Win32 also reads as ports.
+    if (digit.len == 1 and digit[0] >= '1' and digit[0] <= '9') return .refuse;
+    if (digit.len == 2 and digit[0] == 0xC2 and (digit[1] == 0xB9 or digit[1] == 0xB2 or digit[1] == 0xB3)) return .refuse;
     return .none;
 }
 
@@ -1164,6 +1173,9 @@ fn refuseDeviceOut(out: *Io.Writer, path: []const u8) !void {
     try diagOut(out).print("error: cannot write '{s}': a Windows device name, not a file\n", .{path});
 }
 
+/// Append `<hex>  <label>` lines to a pin DB, rewriting the whole (small) file.
+/// If the parent directory is missing the write fails — that is the installer's
+/// job to create, and a clear error beats silently succeeding.
 fn appendPinLines(arena: std.mem.Allocator, io: Io, path: []const u8, entries: []const PinEntry) !void {
     const prev: []const u8 = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch |e| switch (e) {
         error.FileNotFound => "",
@@ -3249,12 +3261,18 @@ test "review round 9: --features and usage diagnostics on stderr; pin and sign f
 // Review round 14 (hardening F2): an output path naming a Windows device. `pin --db NUL` created a real file
 // named `NUL` (exit 0) where wasmtime's `--output NUL` discards. The rule is pure, so it is tested everywhere;
 // the CLI's use of it only on Windows, where it applies.
+// Round 15 (basic F1, hardening F1, security F1): round 14's rule took ANY extension as the device, so `nul.db`
+// and `keygen --out nul`'s `nul.key` were silently discarded with exit 0. The cases are wasmtime 51's, measured on
+// Windows 11: a device only when bare, after trailing dots/spaces and one trailing `:`.
 test "review round 14: an output path naming a Windows device is discarded (NUL) or refused" {
-    for ([_][]const u8{ "NUL", "nul", "NUL.key", "nul .txt", "d/NUL", "d\\Nul.db" }) |p|
+    for ([_][]const u8{ "NUL", "nul", "nul.", "NUL..", "NUL ", "NUL:", "d/NUL", "d\\Nul", "C:NUL", "\\\\.\\NUL" }) |p|
         try std.testing.expectEqual(DeviceOut.discard, deviceOutWindows(p));
-    for ([_][]const u8{ "CON", "prn", "Aux.db", "COM1", "lpt9.txt", "d/CON" }) |p|
+    for ([_][]const u8{ "CON", "prn", "Aux", "COM1", "lpt9", "d/CON", "CONIN$", "conout$", "COM\u{B9}", "LPT\u{B3}", "COM1:" }) |p|
         try std.testing.expectEqual(DeviceOut.refuse, deviceOutWindows(p));
-    for ([_][]const u8{ "NULL", "nul2", "COM0", "COM10", "LPT", "console", "x.db", "NUL/x.db", "" }) |p|
+    for ([_][]const u8{
+        "NUL.key", "nul.db", "nul .db", "NUL.x.y", "Aux.db", "COM1.txt", "lpt9.txt", "CON .txt", "NUL:x", "NUL/",
+        "NUL\\", "NULL", "nul2", "COM0", "COM10", "COM\u{B4}", "LPT", "console", "x.db", "NUL/x.db", "", ":",
+    }) |p|
         try std.testing.expectEqual(DeviceOut.none, deviceOutWindows(p));
     if (@import("builtin").os.tag != .windows) return;
 
@@ -3278,6 +3296,7 @@ test "review round 14: an output path naming a Windows device is discarded (NUL)
     const nul = try std.fmt.allocPrint(arena, "{s}/NUL", .{dir});
     try std.testing.expectEqual(@as(u8, 0), try pinSubcommand(arena, tio, &o, &.{ m, "--db", nul }));
     try std.testing.expectEqualStrings("", e.buffered());
+    try std.testing.expect(std.mem.indexOf(u8, o.buffered(), "pinned") == null); // nothing pinned, nothing said
     var it = tmp.dir.iterate();
     while (try it.next(tio)) |ent| try std.testing.expect(!std.ascii.eqlIgnoreCase(ent.name, "NUL"));
     // `--db <dir>/CON`: refused before any output.
@@ -3286,6 +3305,16 @@ test "review round 14: an output path naming a Windows device is discarded (NUL)
     try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{ m, "--db", con }));
     try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "a Windows device name, not a file") != null);
     try std.testing.expectEqualStrings("", o.buffered());
+    // Round 15: `nul.db` and `keygen --out nul` (`nul.key`) are ordinary files, written.
+    o = .fixed(&obuf);
+    const nul_db = try std.fmt.allocPrint(arena, "{s}/nul.db", .{dir});
+    try std.testing.expectEqual(@as(u8, 0), try pinSubcommand(arena, tio, &o, &.{ m, "--db", nul_db }));
+    _ = try tmp.dir.statFile(tio, "nul.db", .{});
+    o = .fixed(&obuf);
+    const nul_key = try std.fmt.allocPrint(arena, "{s}/nul", .{dir});
+    try std.testing.expectEqual(@as(u8, 0), try keygenSubcommand(arena, tio, &o, &.{ "--out", nul_key }));
+    const key = try tmp.dir.readFileAlloc(tio, "nul.key", arena, .limited(256));
+    try std.testing.expectEqual(@as(usize, 65), key.len); // 64 hex + newline: the private key was saved
 }
 
 // 🔒 Review round 10 (basic F6; owner, 2026-12-04: "align with wasmtime"): `pin <dir>` that skipped a file it
