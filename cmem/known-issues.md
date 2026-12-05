@@ -13,6 +13,20 @@ Line numbers are hints (they drift) — the function/construct name is the durab
 
 ---
 
+## 🔧 FIXED 2026-12-04 — re-review round 13 of the H37 review
+
+Licensing, privacy and basic empty; hardening and security found one bug, security one older. Each fix has a test
+case and a mutant (`review-mutants/mutants-r25-round13.json`, 2 caught; r22–r24 18/18). Full record:
+`review-issues.md` § round 13.
+
+- **A second `--db` replaced the first, with exit 0** (R13-1): `pin a.wat --db x1.db --db=x2.db` wrote only `x2.db`.
+  Now refused, as wasmtime ("cannot be used multiple times").
+- **`pin ''` pinned the current directory, with exit 0** (R13-2; older than the review): now refused, as wasmtime.
+- Left: `--db=--x`, `--db=-` and `--db -x` write a file of that name (wasmtime's `--output=--x` does the same);
+  escape bytes in an argument are echoed raw in error messages (older, cosmetic).
+
+---
+
 ## 🔧 FIXED 2026-12-04 — re-review round 12 of the H37 review
 
 Licensing, privacy and basic empty (basic: one cosmetic, a doc comment moved back to `runWasi`); hardening and

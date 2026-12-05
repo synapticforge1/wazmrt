@@ -1,0 +1,14 @@
+[
+  [
+    "pin-second-db-overrides",
+    "src/main.zig",
+    "            if (db_path != null) {\n                try diagOut(out).print(\"error: pin: --db given more than once\\n\", .{});",
+    "            if (false) {\n                try diagOut(out).print(\"error: pin: --db given more than once\\n\", .{});"
+  ],
+  [
+    "pin-empty-target-accepted",
+    "src/main.zig",
+    "    if (target.?.len == 0) {",
+    "    if (false) {"
+  ]
+]

@@ -1,6 +1,6 @@
 # STATE: wazmrt
 
-Updated: 2026-12-04, at the owner's "commit" (re-review round 12 and its fixes)
+Updated: 2026-12-04, re-review round 13 run and fixed (uncommitted); round 12 pushed as `44d2a19`
 
 ## Version
 - Released: 5.0.1 on 2026-11-12 (the first release made by CI)
@@ -8,7 +8,8 @@ Updated: 2026-12-04, at the owner's "commit" (re-review round 12 and its fixes)
   (pushed, `786ff17`); review rounds 7–8, constant expressions decoded while parsing, the CLI output rules, contract
   v47 (pushed, `1b3436a`; CI GREEN on it: `checks` success, the lib's size graded there for the first time); the
   assembler's round-trip check (roadmap B-a, owner 2026-12-04: "yes") — pushed (`d9b2c7e`, `1578e01`); the
-  definitions copy regenerated from binaryang 4.2.0, label only (letter H10; `35c5a56`) — pushed (`1328930`)
+  definitions copy regenerated from binaryang 4.2.0, label only (letter H10; `35c5a56`) — pushed (`1328930`);
+  review rounds 9–12 — pushed (`44d2a19`; CI not read: only the exe's ceiling changed, and it is graded locally)
 - The next release is at least MINOR (surface gate: `stdio` added); README has its "next (unreleased)" rows
 - Working branch: `main` · Zig 0.17.1
 
@@ -36,9 +37,10 @@ Updated: 2026-12-04, at the owner's "commit" (re-review round 12 and its fixes)
 
 ## Review
 - Run for: everything since 5.0.1, `v5.0.1..a0dec9b` — H37's standard (owner, 2026-12-01: "review")
-- Position: re-review rounds 7–12 RUN, their findings fixed (rounds 7–8 `71dda5e`; round 9 `2b4658a`; round 10
-  `b445202`; round 11 `da3992e`; round 12 in this commit — one REAL finding (R12-1), older than the review; `known-issues.md` § FIXED 2026-12-02 and 2026-12-04; the full record in the gitignored
-  `review-issues.md` § rounds 7–12). Round 12: `pin` dropped an unknown flag, `--db=x` and a second path
+- Position: re-review rounds 7–13 RUN, their findings fixed (rounds 7–8 `71dda5e`; round 9 `2b4658a`; round 10
+  `b445202`; round 11 `da3992e`; round 12 `44d2a19` — one REAL finding (R12-1), older than the review; round 13 uncommitted — a second `--db`
+  dropped the first, `pin ''` pinned the cwd, both now refused as wasmtime does; `known-issues.md` § FIXED 2026-12-02 and 2026-12-04; the full record in the gitignored
+  `review-issues.md` § rounds 7–13). Round 12: `pin` dropped an unknown flag, `--db=x` and a second path
   with exit 0 — now refused (aligned with wasmtime), `--db=<path>`, `--` and `--help` accepted, an empty `--db` path
   refused; `--db -` left (a file named `-`). Round 11: the `(exit N)` note names the masked status, `pin --db` refuses a
   flag as its path (aligned with wasmtime). Round 10's main finding: the CLI's WASI path never ran a module's START
@@ -46,21 +48,23 @@ Updated: 2026-12-04, at the owner's "commit" (re-review round 12 and its fixes)
   file, aligned with `wasmtime compile` (🔒 2026-12-04: "stay as it is if that is what wasmtime does, if not align
   with wasmtime"). Round 9's main finding: every stdio writer was POSITIONAL — now streaming. Round 8's owner
   decisions: the lib's size graded in CI only; unwritable output fails the run; diagnostics on stderr.
-  ⚠️ Round 12's fixes have had NO re-review round of their own (the rule: a review stops when a round finds nothing).
+  ⚠️ Round 13's fixes have had NO re-review round of their own (the rule: a review stops when a round finds nothing).
 - Release tooling REHEARSED locally (2026-12-02: fresh clone, bump.ts minor, push.ts --dry-run, CI's is-release /
   tag / release commands against a stand-in API; five bad entries refused before any tag) — passed
 - Open issues: none held. Known differences left: body-validation words (`UndefinedFunc` etc.); 19
   validation-class constant-expression shapes worded at validation, with no offset (verdicts agree)
-- Platforms passed: Windows x64, full suite 2026-12-04 on round 12's tree (`test` 940/940, conformance 64,092 /
-  0 regressed, round trip 2,686 / 0 mismatched, release tools 238/0, `size` green locally after the exe's ceiling was RAISED +3,072 for `pin`'s argument handling) and
+- Platforms passed: Windows x64, full suite 2026-12-04 on round 13's tree (`test` 940/940, conformance 64,092 /
+  0 regressed, round trip 2,686 / 0 mismatched, release tools 238/0, `size` green locally; the exe's ceiling RAISED +3,072 in round 12 for `pin`'s argument handling) and
   CI on `1328930`;
   the rest of the matrix next
 
 ## Next
-1. Re-review round 13 of round 12's fixes (`pin`'s argument loop: unknown flags, a second path, `--db=`, `--`,
-   `--help`, the empty path), a new agent per class (`review-issues.md` § round 12).
+1. Re-review round 14 of round 13's fixes (`pin` refusing a second `--db` and an empty path), a new agent per
+   class (`review-issues.md` § round 13). Tell each reviewer to check its `cd` before cloning (round 13's basic
+   cloned into the project folder once).
    Brief the reviewers to build in the SHARED cache (`C:\zig-cache\wazmrt`).
-2. "push" (CI is read only when a push changes something only CI checks — owner 2026-12-04).
+2. "commit" round 13, then "push" (CI is read only when a push changes something only CI checks — owner
+   2026-12-04).
 3. The H37 review: the full suite on the other platforms of the tier-3 matrix (test machines); then it is complete.
 4. H37 (a), (f): `review-process.md` slots and `platforms.md`; Owner commands with the seven review words.
 5. H37 (d), (e) — the release script runs the review set; THEN the test steps leave CI (🔒 owner 2026-12-04:

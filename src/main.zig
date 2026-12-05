@@ -1007,6 +1007,12 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
                 try diagOut(out).print("error: pin: --db needs a path\n", .{});
                 return exit_failure;
             }
+            // Review round 13 (hardening F1, security): a second `--db` replaced the first, which was never
+            // written, with exit 0. As wasmtime ("cannot be used multiple times"): refused.
+            if (db_path != null) {
+                try diagOut(out).print("error: pin: --db given more than once\n", .{});
+                return exit_failure;
+            }
             db_path = p;
         } else if (is_flag) {
             try reportUnknownFlag(out, a, false);
@@ -1020,6 +1026,12 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
     }
     if (target == null) {
         try diagOut(out).print(usage, .{});
+        return exit_failure;
+    }
+    // Review round 13 (security, older than the review): `pin ''` stat'ed the current directory and pinned it,
+    // exit 0. An empty path names nothing; wasmtime refuses it too.
+    if (target.?.len == 0) {
+        try diagOut(out).print("error: pin: the path is empty\n" ++ usage, .{});
         return exit_failure;
     }
 
@@ -3157,6 +3169,15 @@ test "review round 9: --features and usage diagnostics on stderr; pin and sign f
         try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, args));
         try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "--db needs a path") != null);
     }
+    // Round 13 (hardening F1, security): a second `--db` dropped the first; an empty path pinned the cwd.
+    for ([_][]const []const u8{ &.{ "x.wat", "--db", "a.db", "--db=b.db" }, &.{ "x.wat", "--db=a.db", "--db", "b.db" } }) |args| {
+        e = .fixed(&ebuf);
+        try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, args));
+        try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "--db given more than once") != null);
+    }
+    e = .fixed(&ebuf);
+    try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{""}));
+    try std.testing.expect(std.mem.startsWith(u8, e.buffered(), "error: pin: the path is empty"));
     try std.testing.expectEqualStrings("", o.buffered()); // refused before any result was printed
     // `--db=<path>` is `--db <path>`: the run reaches the file (missing here), not a silent exit 0.
     e = .fixed(&ebuf);
