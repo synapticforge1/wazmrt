@@ -13,6 +13,23 @@ Line numbers are hints (they drift) — the function/construct name is the durab
 
 ---
 
+## 🔧 FIXED 2026-12-04 — re-review round 14 of the H37 review
+
+Licensing, privacy and basic empty; round 13's refusals held. Two findings, both checked against wasmtime 51. Each
+has tests and mutants (`review-mutants/mutants-r26-round14.json`, 6 caught; r22–r25 20/20). Full record:
+`review-issues.md` § round 14.
+
+- **`pin --db -h` / `--db -x` wrote a DB of that name** (R14-1): rounds 12–13 left it on a guess; measured,
+  wasmtime refuses any option value starting with `-` except a lone `-`. Now refused.
+- **On Windows, an output path naming a device made a real file of that name** (R14-2; older than the review):
+  `pin --db NUL`, `wat -o`, `keygen --out`, `sign`'s output — a file most Windows tools cannot open or delete.
+  wasmtime's `--output NUL` discards. Now `NUL` (any case, any extension) discards; `CON`, `PRN`, `AUX`, `COM1`–`9`,
+  `LPT1`–`9` are refused (`deviceOut` in `main.zig`).
+- Left: `--help` after an earlier error loses to it (as wasmtime); `keygen --out NUL` says "wrote" though discarded.
+- The exe grew 512 bytes; its ceiling RAISED, the reason in `tools/size-ceilings.txt`.
+
+---
+
 ## 🔧 FIXED 2026-12-04 — re-review round 13 of the H37 review
 
 Licensing, privacy and basic empty; hardening and security found one bug, security one older. Each fix has a test

@@ -1,0 +1,38 @@
+[
+  [
+    "pin-db-takes-a-single-dash-flag",
+    "src/main.zig",
+    "            else if (i + 1 < rest.len and !(rest[i + 1].len > 1 and rest[i + 1][0] == '-')) blk: {",
+    "            else if (i + 1 < rest.len and !(rest[i + 1].len > 1 and rest[i + 1][0] == '-' and rest[i + 1][1] == '-')) blk: {"
+  ],
+  [
+    "device-nul-not-discarded",
+    "src/main.zig",
+    "    if (std.ascii.eqlIgnoreCase(stem, \"NUL\")) return .discard;",
+    "    if (std.ascii.eqlIgnoreCase(stem, \"NUL\")) return .none;"
+  ],
+  [
+    "device-stem-keeps-extension",
+    "src/main.zig",
+    "    const stem = std.mem.trimEnd(u8, base[0 .. std.mem.indexOfScalar(u8, base, '.') orelse base.len], \" \");",
+    "    const stem = std.mem.trimEnd(u8, base, \" \");"
+  ],
+  [
+    "device-com0-refused",
+    "src/main.zig",
+    "    if (stem.len == 4 and stem[3] >= '1' and stem[3] <= '9' and",
+    "    if (stem.len == 4 and stem[3] >= '0' and stem[3] <= '9' and"
+  ],
+  [
+    "pin-db-device-written",
+    "src/main.zig",
+    "        if (deviceOut(p) == .none) appendPinLines(arena, io, p, entries.items) catch |e| {",
+    "        if (deviceOut(p) != .refuse) appendPinLines(arena, io, p, entries.items) catch |e| {"
+  ],
+  [
+    "pin-db-device-not-refused",
+    "src/main.zig",
+    "    if (db_path) |p| if (deviceOut(p) == .refuse) {\n        try refuseDeviceOut(out, p);",
+    "    if (db_path) |p| if (deviceOut(p) == .refuse and false) {\n        try refuseDeviceOut(out, p);"
+  ]
+]

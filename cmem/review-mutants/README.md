@@ -35,6 +35,7 @@ Which round each file belongs to (the file names drifted from the round numbers)
 | `mutants-r16-round7.json` | re-review round 7's fixes: RR7-H1 (`memory.grow`'s cap), F4 (three bottom block types), and the two test gaps basic found (`maxPages`' `- 1`, a 32-bit table's max ceiling); Zig, the same runner |
 | `mutants-r18-const-expr.json` | constant expressions decoded while parsing (owner: decode while parsing, keep the bytes), unknown sub-opcodes at their prefix, var_i32 / var_i64, the data section's flags vs an opcode; Zig, the same runner |
 | `mutants-r17-round7-below-floor.json` | round 7's below-floor fixes (F1 the 2^20 type-index limit, F2, F3 entry-level unknown types, F5, F6, F7), the block-type reader, `select`'s one-byte types, the feature gate on instruction types, and the Git Bash stdio fix; Zig, the same runner |
+| `mutants-r26-round14.json` | re-review round 14: `pin --db` refuses a single-dash flag; an output path naming a Windows device (`NUL` discarded, `CON`/`PRN`/`AUX`/`COMn`/`LPTn` refused); Zig, the same runner |
 | `mutants-r25-round13.json` | re-review round 13: `pin` refuses a second `--db` and an empty path; Zig, the same runner |
 | `mutants-r24-round12.json` | re-review round 12: `pin`'s argument rules — an unknown flag, a second path, an empty `--db` path, the `--db=` form, and `--` ending the flags; Zig, the same runner |
 | `mutants-r23-round11.json` | re-review round 11: the `(exit N)` note naming the masked status, the status mask itself, and `pin --db` refusing a flag as its path; Zig, the same runner |

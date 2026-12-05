@@ -806,7 +806,11 @@ fn watSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
             try diagOut(out).print("error: wat: '{s}' is the input file; name a different output\n", .{dst});
             return exit_failure;
         }
-        Io.Dir.cwd().writeFile(io, .{ .sub_path = dst, .data = bytes }) catch |e| {
+        if (deviceOut(dst) == .refuse) {
+            try refuseDeviceOut(out, dst);
+            return exit_failure;
+        }
+        if (deviceOut(dst) == .none) Io.Dir.cwd().writeFile(io, .{ .sub_path = dst, .data = bytes }) catch |e| {
             try diagOut(out).print("error: cannot write '{s}': {s}\n", .{ dst, @errorName(e) });
             return exit_failure;
         };
@@ -999,7 +1003,9 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
             // (wasmtime: "unexpected argument '--x' found"). Round 12 (hardening F3): nor is an empty one.
             const p: ?[]const u8 = if (a.len > "--db".len)
                 a["--db=".len..]
-            else if (i + 1 < rest.len and !std.mem.startsWith(u8, rest[i + 1], "--")) blk: {
+            // Round 14 (security F1, measured): wasmtime refuses `--output -x` and `--output -h` too — any value
+            // starting with `-` except a lone `-` (which it, and `pin`, take as a file named `-`).
+            else if (i + 1 < rest.len and !(rest[i + 1].len > 1 and rest[i + 1][0] == '-')) blk: {
                 i += 1;
                 break :blk rest[i];
             } else null;
@@ -1034,6 +1040,10 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
         try diagOut(out).print("error: pin: the path is empty\n" ++ usage, .{});
         return exit_failure;
     }
+    if (db_path) |p| if (deviceOut(p) == .refuse) {
+        try refuseDeviceOut(out, p);
+        return exit_failure;
+    };
 
     const st = Io.Dir.cwd().statFile(io, target.?, .{}) catch |e| {
         try diagOut(out).print("error: cannot stat '{s}': {s}\n", .{ target.?, @errorName(e) });
@@ -1065,7 +1075,7 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
 
     for (entries.items) |e| try out.print("{s}  {s}\n", .{ &e.hex, e.label });
     if (db_path) |p| {
-        appendPinLines(arena, io, p, entries.items) catch |e| {
+        if (deviceOut(p) == .none) appendPinLines(arena, io, p, entries.items) catch |e| {
             try diagOut(out).print("error: cannot append to pin DB '{s}': {s}\n", .{ p, @errorName(e) });
             return exit_failure;
         };
@@ -1126,6 +1136,34 @@ fn collectDirPins(arena: std.mem.Allocator, io: Io, out: *Io.Writer, dir_path: [
 /// Append `<hex>  <label>` lines to a pin DB, rewriting the whole (small) file.
 /// If the parent directory is missing the write fails — that is the installer's
 /// job to create, and a clear error beats silently succeeding.
+/// An output path naming a Windows device (review round 14, hardening F2). Win32 programs such as wasmtime open
+/// the DEVICE: `--output NUL` discards. Zig's file layer opens the path under `\??\` and CREATES a real file
+/// named `NUL`, which most Windows tools then cannot open or delete. `.discard`: the last component is `NUL`
+/// (any case, any extension, as Win32 reads it) — skip the write, succeed, as wasmtime does. `.refuse`: another
+/// device (`CON`, `PRN`, `AUX`, `COM1`–`COM9`, `LPT1`–`LPT9`) — wazmrt cannot open devices, so it refuses
+/// rather than make the file. Elsewhere these are ordinary names.
+const DeviceOut = enum { none, discard, refuse };
+
+fn deviceOut(path: []const u8) DeviceOut {
+    if (@import("builtin").os.tag != .windows) return .none;
+    return deviceOutWindows(path);
+}
+
+fn deviceOutWindows(path: []const u8) DeviceOut {
+    const base = std.fs.path.basenameWindows(path);
+    const stem = std.mem.trimEnd(u8, base[0 .. std.mem.indexOfScalar(u8, base, '.') orelse base.len], " ");
+    if (std.ascii.eqlIgnoreCase(stem, "NUL")) return .discard;
+    for ([_][]const u8{ "CON", "PRN", "AUX" }) |n| if (std.ascii.eqlIgnoreCase(stem, n)) return .refuse;
+    if (stem.len == 4 and stem[3] >= '1' and stem[3] <= '9' and
+        (std.ascii.eqlIgnoreCase(stem[0..3], "COM") or std.ascii.eqlIgnoreCase(stem[0..3], "LPT"))) return .refuse;
+    return .none;
+}
+
+/// Prints the refusal for a `.refuse` device path; the caller returns `exit_failure`.
+fn refuseDeviceOut(out: *Io.Writer, path: []const u8) !void {
+    try diagOut(out).print("error: cannot write '{s}': a Windows device name, not a file\n", .{path});
+}
+
 fn appendPinLines(arena: std.mem.Allocator, io: Io, path: []const u8, entries: []const PinEntry) !void {
     const prev: []const u8 = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch |e| switch (e) {
         error.FileNotFound => "",
@@ -1166,7 +1204,11 @@ fn keygenSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []c
         .default_file
     else
         @enumFromInt(0o600);
-    Io.Dir.cwd().writeFile(io, .{
+    if (deviceOut(key_path) == .refuse) {
+        try refuseDeviceOut(out, key_path);
+        return exit_failure;
+    }
+    if (deviceOut(key_path) == .none) Io.Dir.cwd().writeFile(io, .{
         .sub_path = key_path,
         .data = key_text,
         .flags = .{ .permissions = key_perms },
@@ -1231,7 +1273,11 @@ fn signSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []con
         try diagOut(out).print("error: cannot sign: {s}\n", .{@errorName(e)});
         return exit_failure;
     };
-    Io.Dir.cwd().writeFile(io, .{ .sub_path = out_path, .data = signed }) catch |e| {
+    if (deviceOut(out_path) == .refuse) {
+        try refuseDeviceOut(out, out_path);
+        return exit_failure;
+    }
+    if (deviceOut(out_path) == .none) Io.Dir.cwd().writeFile(io, .{ .sub_path = out_path, .data = signed }) catch |e| {
         try diagOut(out).print("error: cannot write '{s}': {s}\n", .{ out_path, @errorName(e) });
         return exit_failure;
     };
@@ -3156,6 +3202,12 @@ test "review round 9: --features and usage diagnostics on stderr; pin and sign f
     e = .fixed(&ebuf);
     try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{ "x.wat", "--db", "--x" }));
     try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "--db needs a path") != null);
+    // Round 14: nor is a single-dash flag (`--db -h` wrote a DB named `-h`).
+    for ([_][]const u8{ "-h", "-x" }) |v| {
+        e = .fixed(&ebuf);
+        try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{ "x.wat", "--db", v }));
+        try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "--db needs a path") != null);
+    }
     // Round 12 (hardening F2, F3; security F1): no argument is dropped. Each of these exited 0 having pinned
     // without writing the DB the user asked for, or having skipped a file.
     e = .fixed(&ebuf);
@@ -3192,6 +3244,48 @@ test "review round 9: --features and usage diagnostics on stderr; pin and sign f
     e = .fixed(&ebuf);
     try std.testing.expectEqual(exit_failure, try keygenSubcommand(arena, tio, &o, &.{ "--out", "no-such-dir/sub/key" }));
     try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "cannot write") != null);
+}
+
+// Review round 14 (hardening F2): an output path naming a Windows device. `pin --db NUL` created a real file
+// named `NUL` (exit 0) where wasmtime's `--output NUL` discards. The rule is pure, so it is tested everywhere;
+// the CLI's use of it only on Windows, where it applies.
+test "review round 14: an output path naming a Windows device is discarded (NUL) or refused" {
+    for ([_][]const u8{ "NUL", "nul", "NUL.key", "nul .txt", "d/NUL", "d\\Nul.db" }) |p|
+        try std.testing.expectEqual(DeviceOut.discard, deviceOutWindows(p));
+    for ([_][]const u8{ "CON", "prn", "Aux.db", "COM1", "lpt9.txt", "d/CON" }) |p|
+        try std.testing.expectEqual(DeviceOut.refuse, deviceOutWindows(p));
+    for ([_][]const u8{ "NULL", "nul2", "COM0", "COM10", "LPT", "console", "x.db", "NUL/x.db", "" }) |p|
+        try std.testing.expectEqual(DeviceOut.none, deviceOutWindows(p));
+    if (@import("builtin").os.tag != .windows) return;
+
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const tio = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(tio, .{ .sub_path = "m.wat", .data = "(module)\n" });
+    const dir = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const m = try std.fmt.allocPrint(arena, "{s}/m.wat", .{dir});
+    var obuf: [2048]u8 = undefined;
+    var ebuf: [2048]u8 = undefined;
+    var o: Io.Writer = .fixed(&obuf);
+    var e: Io.Writer = .fixed(&ebuf);
+    diag_writer = &e;
+    defer diag_writer = null;
+
+    // `--db <dir>/NUL`: discarded, exit 0, and no file of that name.
+    const nul = try std.fmt.allocPrint(arena, "{s}/NUL", .{dir});
+    try std.testing.expectEqual(@as(u8, 0), try pinSubcommand(arena, tio, &o, &.{ m, "--db", nul }));
+    try std.testing.expectEqualStrings("", e.buffered());
+    var it = tmp.dir.iterate();
+    while (try it.next(tio)) |ent| try std.testing.expect(!std.ascii.eqlIgnoreCase(ent.name, "NUL"));
+    // `--db <dir>/CON`: refused before any output.
+    o = .fixed(&obuf);
+    const con = try std.fmt.allocPrint(arena, "{s}/CON", .{dir});
+    try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{ m, "--db", con }));
+    try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "a Windows device name, not a file") != null);
+    try std.testing.expectEqualStrings("", o.buffered());
 }
 
 // 🔒 Review round 10 (basic F6; owner, 2026-12-04: "align with wasmtime"): `pin <dir>` that skipped a file it
