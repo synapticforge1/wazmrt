@@ -8,8 +8,8 @@
   [
     "exit-status-not-masked",
     "src/main.zig",
-    "        return @truncate(code);",
-    "        return std.math.cast(u8, code) orelse exit_failure;"
+    "    const status: u8 = @truncate(code);",
+    "    const status: u8 = std.math.cast(u8, code) orelse exit_failure;"
   ],
   [
     "stderr-write-fails-on-dead-stdout",
@@ -20,7 +20,7 @@
   [
     "pin-trailing-db-ignored",
     "src/main.zig",
-    "            if (i + 1 >= rest.len) {\n                try diagOut(out).print(\"error: pin: --db needs a path\\n\", .{});",
+    "            if (i + 1 >= rest.len or std.mem.startsWith(u8, rest[i + 1], \"--\")) {\n                try diagOut(out).print(\"error: pin: --db needs a path\\n\", .{});",
     "            if (false) {\n                try diagOut(out).print(\"error: pin: --db needs a path\\n\", .{});"
   ],
   [

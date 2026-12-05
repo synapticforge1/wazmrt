@@ -13,6 +13,17 @@ Line numbers are hints (they drift) — the function/construct name is the durab
 
 ---
 
+## 🔧 FIXED 2026-12-04 — re-review round 11 of the H37 review (cosmetic only)
+
+Four classes empty; two cosmetic fixes, each with a test and mutants (`review-mutants/mutants-r23-round11.json`, 3
+caught). Full record: `review-issues.md` § round 11.
+
+- **`proc_exit(256)` printed `(exit 256)` beside a status of 0** (basic F1): the note was gated on the raw code. Now
+  `(exit 256: status 0)` (`guestExitStatus`, which gives the note and the status a unit seam).
+- **`pin x --db --x` wrote a DB named `--x`** (security, cosmetic): a flag is not a path; refused, as wasmtime does.
+
+---
+
 ## 🔧 FIXED 2026-12-04 — re-review round 10 of the H37 review
 
 Each fix has a test and a mutant (`review-mutants/mutants-r22-round10.json`, 10 caught) except two with no unit seam

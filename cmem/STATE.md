@@ -1,6 +1,6 @@
 # STATE: wazmrt
 
-Updated: 2026-12-04, at the owner's "commit" (re-review round 10 and its fixes)
+Updated: 2026-12-04, at the owner's "commit" (re-review round 11 and its fixes)
 
 ## Version
 - Released: 5.0.1 on 2026-11-12 (the first release made by CI)
@@ -36,27 +36,27 @@ Updated: 2026-12-04, at the owner's "commit" (re-review round 10 and its fixes)
 
 ## Review
 - Run for: everything since 5.0.1, `v5.0.1..a0dec9b` — H37's standard (owner, 2026-12-01: "review")
-- Position: re-review rounds 7–10 RUN, their findings fixed (rounds 7–8 `71dda5e`; round 9 `2b4658a`; round 10
-  in this commit; `known-issues.md` § FIXED 2026-12-02 and 2026-12-04; the full record in the gitignored
-  `review-issues.md` § rounds 7–10). Round 10's main finding: the CLI's WASI path never ran a module's START
+- Position: re-review rounds 7–11 RUN, their findings fixed (rounds 7–8 `71dda5e`; round 9 `2b4658a`; round 10
+  `b445202`; round 11 in this commit — two COSMETIC findings only, four classes empty; `known-issues.md` § FIXED 2026-12-02 and 2026-12-04; the full record in the gitignored
+  `review-issues.md` § rounds 7–11). Round 11: the `(exit N)` note names the masked status, `pin --db` refuses a
+  flag as its path (aligned with wasmtime). Round 10's main finding: the CLI's WASI path never ran a module's START
   function (older than the review). Round 10's owner decision (basic F6): `pin <dir>` exits 1 when it skipped a
   file, aligned with `wasmtime compile` (🔒 2026-12-04: "stay as it is if that is what wasmtime does, if not align
   with wasmtime"). Round 9's main finding: every stdio writer was POSITIONAL — now streaming. Round 8's owner
   decisions: the lib's size graded in CI only; unwritable output fails the run; diagnostics on stderr.
-  ⚠️ Round 10's fixes have had NO re-review round of their own (the rule: a review stops when a round finds nothing).
+  ⚠️ Round 11's fixes have had NO re-review round of their own (the rule: a review stops when a round finds nothing).
 - Release tooling REHEARSED locally (2026-12-02: fresh clone, bump.ts minor, push.ts --dry-run, CI's is-release /
   tag / release commands against a stand-in API; five bad entries refused before any tag) — passed
 - Open issues: none held. Known differences left: body-validation words (`UndefinedFunc` etc.); 19
   validation-class constant-expression shapes worded at validation, with no offset (verdicts agree)
-- Platforms passed: Windows x64, full suite 2026-12-04 on round 10's tree (`test` 939/939, conformance 64,092 /
+- Platforms passed: Windows x64, full suite 2026-12-04 on round 11's tree (`test` 940/940, conformance 64,092 /
   0 regressed, round trip 2,686 / 0 mismatched, release tools 238/0, `size` green locally, ceilings lowered) and
   CI on `1328930`;
   the rest of the matrix next
 
 ## Next
-1. Re-review round 11 of round 10's fixes (the CLI running the start function, `proc_exit`'s `n & 0xff`, the
-   guest's buffered stderr, `fd_write` past a dead stdout, `pin`'s exit statuses, the round-trip check's
-   supertype / import / tag / `ref.func` comparisons), a new agent per class (`review-issues.md` § round 10).
+1. Re-review round 12 of round 11's fixes (`guestExitStatus` and its `(exit N: status M)` note; `pin --db`
+   refusing a flag), a new agent per class (`review-issues.md` § round 11).
    Brief the reviewers to build in the SHARED cache (`C:\zig-cache\wazmrt`).
 2. "push" (CI is read only when a push changes something only CI checks — owner 2026-12-04).
 3. The H37 review: the full suite on the other platforms of the tier-3 matrix (test machines); then it is complete.

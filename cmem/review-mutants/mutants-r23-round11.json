@@ -1,0 +1,20 @@
+[
+  [
+    "exit-note-hides-masked-status",
+    "src/main.zig",
+    "    } else d.print(\"(exit {d}: status {d})\\n\", .{ code, status }) catch {};",
+    "    } else d.print(\"(exit {d})\\n\", .{code}) catch {};"
+  ],
+  [
+    "pin-db-takes-a-flag",
+    "src/main.zig",
+    "            if (i + 1 >= rest.len or std.mem.startsWith(u8, rest[i + 1], \"--\")) {",
+    "            if (i + 1 >= rest.len) {"
+  ],
+  [
+    "exit-status-unmasked",
+    "src/main.zig",
+    "    const status: u8 = @truncate(code);\n    if (code == status) {",
+    "    const status: u8 = std.math.cast(u8, code) orelse 1;\n    if (code == status) {"
+  ]
+]

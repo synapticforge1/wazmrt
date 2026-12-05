@@ -463,11 +463,7 @@ fn run(init: std.process.Init, arena: std.mem.Allocator, io: Io, out: *Io.Writer
         };
         // Pass the GUEST's own exit code through: `proc_exit(1)` used to be
         // merely printed as "(exit 1)" while the process still exited 0.
-        // A wazmrt note, not the guest's output (round 9). Its write failing must not replace the guest's status
-        // (review round 10, hardening H1): the writer keeps the error, and `outputVerdict` keeps a nonzero code.
-        if (code != 0) diagOut(out).print("(exit {d})\n", .{code}) catch {};
-        // `proc_exit(n)` is `n & 0xff` (§2.3; review round 10, basic F2): `cast(u8)` made 256 a failure (1).
-        return @truncate(code);
+        return guestExitStatus(diagOut(out), code);
     }
 
     // 🔒 **Z3 / `interop.md` §2.5: no line may call a module VALID unless it validated.** This
@@ -986,7 +982,9 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
     while (i < rest.len) : (i += 1) {
         if (std.mem.eql(u8, rest[i], "--db")) {
             // Review round 10 (basic F5): a trailing `--db` was ignored, the DB write skipped, exit 0.
-            if (i + 1 >= rest.len) {
+            // Review round 11 (security, cosmetic): `--db --x` wrote a DB named `--x`; a flag is not a path
+            // (wasmtime: "unexpected argument '--x' found").
+            if (i + 1 >= rest.len or std.mem.startsWith(u8, rest[i + 1], "--")) {
                 try diagOut(out).print("error: pin: --db needs a path\n", .{});
                 return exit_failure;
             }
@@ -1933,6 +1931,19 @@ fn findExport(module: *const wazmrt.Module, name: []const u8) ?u32 {
 /// Run a WASI command module: wire the `wasi_snapshot_preview1` host imports,
 /// instantiate, and invoke `_start`. Returns the process exit code (0 unless
 /// `proc_exit` set one). `wasi_args` become argv[1..]; argv[0] is the path.
+/// The process status for a guest's exit code, and wazmrt's `(exit N)` note on `d` (stderr) when it is not 0.
+/// `proc_exit(n)` is `n & 0xff` (§2.3; review round 10, basic F2: `cast(u8)` made 256 a failure, 1). When the
+/// mask changes the value, the note names both (review round 11, basic F1: `(exit 256)` beside a status of 0
+/// read as a failure). The note's write failing must not replace the guest's status (review round 10,
+/// hardening H1): the writer keeps the error, and `outputVerdict` keeps a nonzero code.
+fn guestExitStatus(d: *Io.Writer, code: u32) u8 {
+    const status: u8 = @truncate(code);
+    if (code == status) {
+        if (code != 0) d.print("(exit {d})\n", .{code}) catch {};
+    } else d.print("(exit {d}: status {d})\n", .{ code, status }) catch {};
+    return status;
+}
+
 fn runWasi(
     arena: std.mem.Allocator,
     io: Io,
@@ -3105,6 +3116,10 @@ test "review round 9: --features and usage diagnostics on stderr; pin and sign f
     e = .fixed(&ebuf);
     try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{ "x.wat", "--db" }));
     try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "--db needs a path") != null);
+    // Round 11: a flag after `--db` is not its path (it wrote a DB named `--x`).
+    e = .fixed(&ebuf);
+    try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{ "x.wat", "--db", "--x" }));
+    try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "--db needs a path") != null);
     e = .fixed(&ebuf);
     try std.testing.expectEqual(exit_failure, try keygenSubcommand(arena, tio, &o, &.{ "--out", "no-such-dir/sub/key" }));
     try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "cannot write") != null);
@@ -3150,4 +3165,25 @@ test "review round 10: pin <dir> fails with 1 when it skipped a file, the good o
     o = .fixed(&obuf);
     try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{dir}));
     try std.testing.expect(std.mem.indexOf(u8, o.buffered(), "no .wasm/.wat files") == null);
+}
+
+// 🔒 Review round 11 (basic F1): the guest's status is `n & 0xff`, and the `(exit N)` note names the status too
+// when the mask changes it — `proc_exit(256)` printed "(exit 256)" beside a status of 0.
+test "review round 11: the exit note names the status when the mask changes it" {
+    var buf: [128]u8 = undefined;
+    const cases = [_]struct { code: u32, status: u8, note: []const u8 }{
+        .{ .code = 0, .status = 0, .note = "" },
+        .{ .code = 3, .status = 3, .note = "(exit 3)\n" },
+        .{ .code = 255, .status = 255, .note = "(exit 255)\n" },
+        .{ .code = 256, .status = 0, .note = "(exit 256: status 0)\n" },
+        .{ .code = 0xffff_ffff, .status = 255, .note = "(exit 4294967295: status 255)\n" },
+    };
+    for (cases) |c| {
+        var w: Io.Writer = .fixed(&buf);
+        try std.testing.expectEqual(c.status, guestExitStatus(&w, c.code));
+        try std.testing.expectEqualStrings(c.note, w.buffered());
+    }
+    // A note that cannot be written leaves the status alone.
+    var none: Io.Writer = .fixed(&.{});
+    try std.testing.expectEqual(@as(u8, 3), guestExitStatus(&none, 3));
 }
