@@ -979,23 +979,47 @@ fn pinSubcommand(arena: std.mem.Allocator, io: Io, out: *Io.Writer, rest: []cons
     var target: ?[]const u8 = null;
     var db_path: ?[]const u8 = null;
     var i: usize = 0;
+    // Every argument is accounted for; none is dropped (review round 12, hardening F2 and security F1: an
+    // unknown flag such as `--dbb x`, the `--db=x` form, and a second path were all ignored with exit 0 — the
+    // pin was not recorded and nothing said so). As wasmtime: an unexpected argument is an error, `--db=<path>`
+    // is the same as `--db <path>`, and `--` ends the flags.
+    var flags_done = false;
+    const usage = "usage: wazmrt pin <file|dir> [--db <path>]\n";
     while (i < rest.len) : (i += 1) {
-        if (std.mem.eql(u8, rest[i], "--db")) {
+        const a = rest[i];
+        const is_flag = !flags_done and std.mem.startsWith(u8, a, "-") and a.len > 1;
+        if (is_flag and std.mem.eql(u8, a, "--")) {
+            flags_done = true;
+        } else if (is_flag and (std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help"))) {
+            try out.print(usage, .{});
+            return 0;
+        } else if (is_flag and (std.mem.eql(u8, a, "--db") or std.mem.startsWith(u8, a, "--db="))) {
             // Review round 10 (basic F5): a trailing `--db` was ignored, the DB write skipped, exit 0.
             // Review round 11 (security, cosmetic): `--db --x` wrote a DB named `--x`; a flag is not a path
-            // (wasmtime: "unexpected argument '--x' found").
-            if (i + 1 >= rest.len or std.mem.startsWith(u8, rest[i + 1], "--")) {
+            // (wasmtime: "unexpected argument '--x' found"). Round 12 (hardening F3): nor is an empty one.
+            const p: ?[]const u8 = if (a.len > "--db".len)
+                a["--db=".len..]
+            else if (i + 1 < rest.len and !std.mem.startsWith(u8, rest[i + 1], "--")) blk: {
+                i += 1;
+                break :blk rest[i];
+            } else null;
+            if (p == null or p.?.len == 0) {
                 try diagOut(out).print("error: pin: --db needs a path\n", .{});
                 return exit_failure;
             }
-            db_path = rest[i + 1];
-            i += 1;
-        } else if (target == null and !std.mem.startsWith(u8, rest[i], "--")) {
-            target = rest[i];
+            db_path = p;
+        } else if (is_flag) {
+            try reportUnknownFlag(out, a, false);
+            return exit_failure;
+        } else if (target == null) {
+            target = a;
+        } else {
+            try diagOut(out).print("error: pin: one file or directory at a time ('{s}' is extra)\n" ++ usage, .{a});
+            return exit_failure;
         }
     }
     if (target == null) {
-        try diagOut(out).print("usage: wazmrt pin <file|dir> [--db <path>]\n", .{});
+        try diagOut(out).print(usage, .{});
         return exit_failure;
     }
 
@@ -1928,9 +1952,6 @@ fn findExport(module: *const wazmrt.Module, name: []const u8) ?u32 {
     return null;
 }
 
-/// Run a WASI command module: wire the `wasi_snapshot_preview1` host imports,
-/// instantiate, and invoke `_start`. Returns the process exit code (0 unless
-/// `proc_exit` set one). `wasi_args` become argv[1..]; argv[0] is the path.
 /// The process status for a guest's exit code, and wazmrt's `(exit N)` note on `d` (stderr) when it is not 0.
 /// `proc_exit(n)` is `n & 0xff` (§2.3; review round 10, basic F2: `cast(u8)` made 256 a failure, 1). When the
 /// mask changes the value, the note names both (review round 11, basic F1: `(exit 256)` beside a status of 0
@@ -1944,6 +1965,9 @@ fn guestExitStatus(d: *Io.Writer, code: u32) u8 {
     return status;
 }
 
+/// Run a WASI command module: wire the `wasi_snapshot_preview1` host imports,
+/// instantiate, run its start function, and invoke `_start`. Returns the guest's
+/// exit code (0 unless `proc_exit` set one). `wasi_args` become argv[1..]; argv[0] is the path.
 fn runWasi(
     arena: std.mem.Allocator,
     io: Io,
@@ -3120,6 +3144,30 @@ test "review round 9: --features and usage diagnostics on stderr; pin and sign f
     e = .fixed(&ebuf);
     try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{ "x.wat", "--db", "--x" }));
     try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "--db needs a path") != null);
+    // Round 12 (hardening F2, F3; security F1): no argument is dropped. Each of these exited 0 having pinned
+    // without writing the DB the user asked for, or having skipped a file.
+    e = .fixed(&ebuf);
+    try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{ "x.wat", "--dbb", "z.db" }));
+    try std.testing.expect(std.mem.startsWith(u8, e.buffered(), "error: unknown flag '--dbb'"));
+    e = .fixed(&ebuf);
+    try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{ "a.wat", "b.wat" }));
+    try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "('b.wat' is extra)") != null);
+    for ([_][]const []const u8{ &.{ "x.wat", "--db", "" }, &.{ "x.wat", "--db=" } }) |args| {
+        e = .fixed(&ebuf);
+        try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, args));
+        try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "--db needs a path") != null);
+    }
+    try std.testing.expectEqualStrings("", o.buffered()); // refused before any result was printed
+    // `--db=<path>` is `--db <path>`: the run reaches the file (missing here), not a silent exit 0.
+    e = .fixed(&ebuf);
+    try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{ "no-such.wat", "--db=z.db" }));
+    try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "cannot stat 'no-such.wat'") != null);
+    // `--` ends the flags; `--help` prints the usage on stdout and succeeds.
+    e = .fixed(&ebuf);
+    try std.testing.expectEqual(exit_failure, try pinSubcommand(arena, tio, &o, &.{ "--", "--odd.wat" }));
+    try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "cannot stat '--odd.wat'") != null);
+    try std.testing.expectEqual(@as(u8, 0), try pinSubcommand(arena, tio, &o, &.{"--help"}));
+    try std.testing.expect(std.mem.startsWith(u8, o.buffered(), "usage: wazmrt pin"));
     e = .fixed(&ebuf);
     try std.testing.expectEqual(exit_failure, try keygenSubcommand(arena, tio, &o, &.{ "--out", "no-such-dir/sub/key" }));
     try std.testing.expect(std.mem.indexOf(u8, e.buffered(), "cannot write") != null);

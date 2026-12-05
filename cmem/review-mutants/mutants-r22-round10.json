@@ -20,8 +20,8 @@
   [
     "pin-trailing-db-ignored",
     "src/main.zig",
-    "            if (i + 1 >= rest.len or std.mem.startsWith(u8, rest[i + 1], \"--\")) {\n                try diagOut(out).print(\"error: pin: --db needs a path\\n\", .{});",
-    "            if (false) {\n                try diagOut(out).print(\"error: pin: --db needs a path\\n\", .{});"
+    "            if (p == null or p.?.len == 0) {",
+    "            if (p != null and p.?.len == 0) {"
   ],
   [
     "pin-skipped-files-exit-0",

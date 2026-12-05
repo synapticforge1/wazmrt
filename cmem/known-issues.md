@@ -13,6 +13,21 @@ Line numbers are hints (they drift) — the function/construct name is the durab
 
 ---
 
+## 🔧 FIXED 2026-12-04 — re-review round 12 of the H37 review
+
+Licensing, privacy and basic empty (basic: one cosmetic, a doc comment moved back to `runWasi`); hardening and
+security found the same bug. Each fix has a test case and mutants (`review-mutants/mutants-r24-round12.json`, 5
+caught; r22/r23 re-pointed for the rewritten loop, 18/18 caught). Full record: `review-issues.md` § round 12.
+
+- **`pin` dropped what it did not know, with exit 0** (R12-1; older than the review): `pin a.wat --dbb z.db`,
+  `pin a.wat --db=x.db` and `pin a.wat b.wat` pinned and recorded nothing for the rest. Now, as wasmtime: an unknown
+  flag or a second path is refused (exit 1); `--db=<path>`, `--` and `--help` work.
+- **An empty `--db` path** (R12-2): refused before any output.
+- Left: `pin x --db -` writes a file named `-` (`-` means nothing special to `pin`).
+- The exe grew 3,072 bytes; its ceiling RAISED, the reason in `tools/size-ceilings.txt`.
+
+---
+
 ## 🔧 FIXED 2026-12-04 — re-review round 11 of the H37 review (cosmetic only)
 
 Four classes empty; two cosmetic fixes, each with a test and mutants (`review-mutants/mutants-r23-round11.json`, 3

@@ -1,0 +1,32 @@
+[
+  [
+    "pin-unknown-flag-dropped",
+    "src/main.zig",
+    "        } else if (is_flag) {\n            try reportUnknownFlag(out, a, false);\n            return exit_failure;",
+    "        } else if (is_flag) {\n            if (false) try reportUnknownFlag(out, a, false);\n            if (false) return exit_failure;"
+  ],
+  [
+    "pin-extra-path-dropped",
+    "src/main.zig",
+    "        } else if (target == null) {\n            target = a;",
+    "        } else if (target == null or true) {\n            target = a;"
+  ],
+  [
+    "pin-empty-db-path-accepted",
+    "src/main.zig",
+    "            if (p == null or p.?.len == 0) {",
+    "            if (p == null) {"
+  ],
+  [
+    "pin-db-equals-form-unknown",
+    "src/main.zig",
+    "        } else if (is_flag and (std.mem.eql(u8, a, \"--db\") or std.mem.startsWith(u8, a, \"--db=\"))) {",
+    "        } else if (is_flag and (std.mem.eql(u8, a, \"--db\"))) {"
+  ],
+  [
+    "pin-double-dash-ignored",
+    "src/main.zig",
+    "        const is_flag = !flags_done and std.mem.startsWith(u8, a, \"-\") and a.len > 1;",
+    "        const is_flag = std.mem.startsWith(u8, a, \"-\") and a.len > 1;"
+  ]
+]

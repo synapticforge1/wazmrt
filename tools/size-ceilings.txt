@@ -1378,7 +1378,10 @@
 # fallback, and the exe crossed a 512-byte boundary down. The lib keeps measured − 22 (graded in CI).
 # Then R10-8 (owner: "align with wasmtime"): `pin <dir>` exits 1 when it skipped a file. **exe −512 more**
 # (1,078,784 → 1,078,272), LOWERED; lib and dll unchanged (the CLI is not in them).
+# Then **re-review round 12** (owner: "review"): `pin`'s argument loop drops nothing — an unknown flag and a second
+# path are errors, `--db=<path>`, `--`, `--help` (R12-1: a typo'd `--db` silently wrote no DB). **exe +3,072**
+# (1,078,272 → 1,081,344), RAISED, measured with `zig build size -Doptimize=small`; lib and dll unchanged.
 
-wazmrt.exe  1078272
+wazmrt.exe  1081344
 wazmrt.lib  1129044  ci
 wazmrt.dll  969216

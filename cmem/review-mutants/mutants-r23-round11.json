@@ -8,8 +8,8 @@
   [
     "pin-db-takes-a-flag",
     "src/main.zig",
-    "            if (i + 1 >= rest.len or std.mem.startsWith(u8, rest[i + 1], \"--\")) {",
-    "            if (i + 1 >= rest.len) {"
+    "            else if (i + 1 < rest.len and !std.mem.startsWith(u8, rest[i + 1], \"--\")) blk: {",
+    "            else if (i + 1 < rest.len) blk: {"
   ],
   [
     "exit-status-unmasked",
